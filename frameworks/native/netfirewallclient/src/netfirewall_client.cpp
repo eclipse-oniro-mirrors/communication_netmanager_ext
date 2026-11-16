@@ -395,5 +395,15 @@ int32_t NetFirewallClient::SendVerdict(int32_t queueNum, uint32_t packetId, uint
     }
     return proxy->SendVerdict(queueNum, packetId, verdict, mark);
 }
+
+int32_t NetFirewallClient::GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("GetTproxyFd proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->GetTproxyFd(redirectorId, callingUid, fd);
+}
 } // namespace NetManagerStandard
 } // namespace OHOS

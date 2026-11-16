@@ -18,6 +18,7 @@
 
 #include <string>
 #include "netfirewall_common.h"
+#include "nettrafficfilter_redirector_context.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -57,6 +58,15 @@ public:
         const TrafficFilterPortMatch& srcPort, const TrafficFilterPortMatch& dstPort,
         const std::string& chainName, const std::string& action);
 
+    static void BuildTproxyChainCreateCommands(const std::string& chainBase, const TproxyResource& res,
+        std::vector<std::string>& outCmds);
+    static void BuildTproxyRuleCommands(const TrafficFilterRedirectRule& rule, const TproxyResource& res,
+        const std::string& chainBase, uint32_t proxyUid, std::vector<std::string>& outCmds);
+    static void BuildTproxyJumpCommands(const std::string& chainBase, uint32_t position,
+        std::vector<std::string>& outCmds);
+    static void BuildTproxyChainDeleteCommands(const std::string& chainBase,
+        std::vector<std::string>& outCmds);
+
 private:
     static void AppendMatchConditions(std::ostringstream& cmd, const TrafficFilterRedirectRule& rule);
     static bool AppendRedirectTarget(std::ostringstream& cmd, const TrafficFilterRedirectRule& rule);
@@ -72,6 +82,13 @@ private:
         const TrafficFilterPortMatch& srcPort, const TrafficFilterPortMatch& dstPort,
         const std::string& chainName, int32_t queueNum);
     static std::string FormatMacMatch(const TrafficFilterMACMatch& macMatch);
+    static std::string FormatMacMatch(const uint8_t srcMac[6]);
+    static std::string FormatUidMatch(uint32_t uidStart, uint32_t uidEnd);
+    static void BuildTproxyPreroutingRuleCmd(const TrafficFilterRedirectRule& rule,
+        const TproxyResource& res, const std::string& chainPre, std::vector<std::string>& outCmds);
+    static void BuildTproxyOutputRuleCmd(const TrafficFilterRedirectRule& rule,
+        const TproxyResource& res, const std::string& chainOut, uint32_t proxyUid,
+        std::vector<std::string>& outCmds);
     static std::string FormatTcpFlagsMatch(const TrafficFilterTCPFlagsMatch& tcpFlags);
     static std::string FormatConntrackMatch(const TrafficFilterConntrackMatch& ctMatch);
     static void AppendPacketMatchConditions(std::string& cmd, const TrafficFilterPacketRule& rule,

@@ -767,6 +767,28 @@ bool TrafficFilterRedirectRule::MarshallingUidAndProxyFields(Parcel &parcel) con
         NETMGR_EXT_LOG_E("Write proxyPort failed");
         return false;
     }
+    for (size_t i = 0; i < sizeof(srcMac_); ++i) {
+        if (!parcel.WriteUint8(srcMac_[i])) {
+            NETMGR_EXT_LOG_E("Write srcMac failed");
+            return false;
+        }
+    }
+    if (!parcel.WriteBool(srcMacEnabled_)) {
+        NETMGR_EXT_LOG_E("Write srcMacEnabled failed");
+        return false;
+    }
+    if (!parcel.WriteUint16(tproxyLocalPort_)) {
+        NETMGR_EXT_LOG_E("Write tproxyLocalPort failed");
+        return false;
+    }
+    if (!parcel.WriteUint32(tproxyMark_)) {
+        NETMGR_EXT_LOG_E("Write tproxyMark failed");
+        return false;
+    }
+    if (!parcel.WriteUint32(tproxyTableId_)) {
+        NETMGR_EXT_LOG_E("Write tproxyTableId failed");
+        return false;
+    }
     return true;
 }
 
@@ -893,31 +915,82 @@ sptr<TrafficFilterRedirectRule> TrafficFilterRedirectRule::Unmarshalling(Parcel 
         return nullptr;
     }
 
-    if (!parcel.ReadUint32(ptr->uidStart_)) {
-        NETMGR_EXT_LOG_E("Read uidStart failed");
+    if (!ptr->UnmarshalUidAndProxyFields(parcel)) {
         return nullptr;
     }
 
-    if (!parcel.ReadUint32(ptr->uidEnd_)) {
-        NETMGR_EXT_LOG_E("Read uidEnd failed");
+    if (!ptr->UnmarshalSrcMacFields(parcel)) {
         return nullptr;
     }
-
-    {
-        sptr<TrafficFilterIPAddress> proxyIp = TrafficFilterIPAddress::Unmarshalling(parcel);
-        if (proxyIp == nullptr) {
-            NETMGR_EXT_LOG_E("Read proxyIp failed");
-            return nullptr;
-        }
-        ptr->proxyIp_ = *proxyIp;
-    }
-
-    if (!parcel.ReadUint16(ptr->proxyPort_)) {
-        NETMGR_EXT_LOG_E("Read proxyPort failed");
+    if (!ptr->UnmarshalTproxyFields(parcel)) {
         return nullptr;
     }
 
     return ptr;
+}
+
+bool TrafficFilterRedirectRule::UnmarshalUidAndProxyFields(Parcel &parcel)
+{
+    if (!parcel.ReadUint32(uidStart_)) {
+        NETMGR_EXT_LOG_E("Read uidStart failed");
+        return false;
+    }
+    if (!parcel.ReadUint32(uidEnd_)) {
+        NETMGR_EXT_LOG_E("Read uidEnd failed");
+        return false;
+    }
+    sptr<TrafficFilterIPAddress> proxyIp = TrafficFilterIPAddress::Unmarshalling(parcel);
+    if (proxyIp == nullptr) {
+        NETMGR_EXT_LOG_E("Read proxyIp failed");
+        return false;
+    }
+    proxyIp_ = *proxyIp;
+    if (!parcel.ReadUint16(proxyPort_)) {
+        NETMGR_EXT_LOG_E("Read proxyPort failed");
+        return false;
+    }
+    return true;
+}
+
+bool TrafficFilterRedirectRule::UnmarshalSrcMacFields(Parcel &parcel)
+{
+    /* 尾部扩展字段：旧版本报文不含 srcMac，按可读长度兼容 */
+    if (parcel.GetReadableBytes() < sizeof(srcMac_) + sizeof(srcMacEnabled_)) {
+        return true;
+    }
+    for (size_t i = 0; i < sizeof(srcMac_); ++i) {
+        if (!parcel.ReadUint8(srcMac_[i])) {
+            NETMGR_EXT_LOG_E("Read srcMac failed");
+            return false;
+        }
+    }
+    if (!parcel.ReadBool(srcMacEnabled_)) {
+        NETMGR_EXT_LOG_E("Read srcMacEnabled failed");
+        return false;
+    }
+    return true;
+}
+
+bool TrafficFilterRedirectRule::UnmarshalTproxyFields(Parcel &parcel)
+{
+    /* 尾部 tproxy 扩展字段：旧版本报文不含，按可读长度兼容（0 表示自动分配） */
+    if (parcel.GetReadableBytes() <
+        sizeof(tproxyLocalPort_) + sizeof(tproxyMark_) + sizeof(tproxyTableId_)) {
+        return true;
+    }
+    if (!parcel.ReadUint16(tproxyLocalPort_)) {
+        NETMGR_EXT_LOG_E("Read tproxyLocalPort failed");
+        return false;
+    }
+    if (!parcel.ReadUint32(tproxyMark_)) {
+        NETMGR_EXT_LOG_E("Read tproxyMark failed");
+        return false;
+    }
+    if (!parcel.ReadUint32(tproxyTableId_)) {
+        NETMGR_EXT_LOG_E("Read tproxyTableId failed");
+        return false;
+    }
+    return true;
 }
 
 bool TrafficFilterConfig::Marshalling(Parcel &parcel) const

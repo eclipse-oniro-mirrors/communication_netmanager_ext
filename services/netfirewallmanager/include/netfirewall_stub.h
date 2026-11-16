@@ -97,6 +97,8 @@ private:
 
     int32_t OnSendVerdict(MessageParcel &data, MessageParcel &reply);
 
+    int32_t OnGetTproxyFd(MessageParcel &data, MessageParcel &reply);
+
 private:
     std::map<uint32_t, ServicePermissionAndFunc> memberFuncMap_;
 };

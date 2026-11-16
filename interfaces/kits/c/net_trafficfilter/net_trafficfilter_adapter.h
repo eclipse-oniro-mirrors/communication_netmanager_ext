@@ -123,6 +123,7 @@ private:
 
     int32_t AddRedirector(const std::string& redirectorId, OH_TrafficFilter_Redirector** redirector);
     bool GetRedirectorId(OH_TrafficFilter_Redirector* redirector, std::string& redirectorId);
+    int32_t GetTproxyFd(OH_TrafficFilter_Redirector* redirector, int32_t* fd);
     void RemoveRedirector(OH_TrafficFilter_Redirector* redirector);
 
     std::mutex mapMutex_;

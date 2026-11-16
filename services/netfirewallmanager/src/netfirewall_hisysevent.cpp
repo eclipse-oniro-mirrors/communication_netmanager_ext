@@ -28,10 +28,19 @@ constexpr const char *NET_FIREWALL_INIT_FAULT = "NET_FIREWALL_INIT_FAULT";
 constexpr const char *NET_FIREWALL_CONF_BEHAVIOR = "NET_FIREWALL_CONF_BEHAVIOR";
 constexpr const char *NET_FIREWALL_REQ_BEHAVIOR = "NET_FIREWALL_REQ_BEHAVIOR";
 constexpr const char *NET_FIREWALL_LOG_REQ_BEHAVIOR = "NET_FIREWALL_LOG_REQ_BEHAVIOR";
+constexpr const char *NET_TPROXY_SOCKET_OPEN = "NET_TPROXY_SOCKET_OPEN";
+constexpr const char *NET_TPROXY_SOCKET_CLOSE = "NET_TPROXY_SOCKET_CLOSE";
+constexpr const char *NET_TPROXY_RULE_ADD = "NET_TPROXY_RULE_ADD";
+constexpr const char *NET_TPROXY_RULE_CLEAR = "NET_TPROXY_RULE_CLEAR";
 
 constexpr const char *EVENT_KEY_FIREWALL_USER_ID = "userId";
 constexpr const char *EVENT_KEY_FIREWALL_ERROR_TYPE = "errorType";
 constexpr const char *EVENT_KEY_FIREWALL_ERROR_MSG = "errorMsg";
+constexpr const char *EVENT_KEY_TPROXY_REDIRECTOR_ID = "redirectorId";
+constexpr const char *EVENT_KEY_TPROXY_UID = "uid";
+constexpr const char *EVENT_KEY_TPROXY_MARK = "mark";
+constexpr const char *EVENT_KEY_TPROXY_PORT = "port";
+constexpr const char *EVENT_KEY_TPROXY_FAMILY = "family";
 }
 
 NetFirewallHisysEvent &NetFirewallHisysEvent::GetInstance()
@@ -119,6 +128,81 @@ void NetFirewallHisysEvent::SendNetFirewallBehavior(const int32_t userId, const 
 {
     HiSysEventWrite(HiSysEvent::Domain::NETMANAGER_STANDARD, eventName, HiSysEvent::EventType::BEHAVIOR,
         EVENT_KEY_FIREWALL_USER_ID, userId);
+}
+
+void NetFirewallHisysEvent::SendTproxySocketOpenReport(const std::string &redirectorId, int32_t uid,
+    uint32_t mark, uint16_t port, uint8_t family, int32_t errorCode)
+{
+    NetFirewallEvent eventInfo;
+    eventInfo.redirectorId = redirectorId;
+    eventInfo.uid = uid;
+    eventInfo.mark = mark;
+    eventInfo.port = port;
+    eventInfo.family = family;
+    eventInfo.errorType = errorCode;
+    if (errorCode != FIREWALL_SUCCESS) {
+        NetBaseErrorCodeConvertor convertor;
+        eventInfo.errorMsg = convertor.ConvertErrorCode(errorCode);
+    }
+    GetInstance().SendTproxyEvent(eventInfo, NET_TPROXY_SOCKET_OPEN, errorCode != FIREWALL_SUCCESS);
+}
+
+void NetFirewallHisysEvent::SendTproxySocketCloseReport(const std::string &redirectorId, int32_t uid,
+    uint32_t mark, int32_t errorCode)
+{
+    NetFirewallEvent eventInfo;
+    eventInfo.redirectorId = redirectorId;
+    eventInfo.uid = uid;
+    eventInfo.mark = mark;
+    eventInfo.errorType = errorCode;
+    if (errorCode != FIREWALL_SUCCESS) {
+        NetBaseErrorCodeConvertor convertor;
+        eventInfo.errorMsg = convertor.ConvertErrorCode(errorCode);
+    }
+    GetInstance().SendTproxyEvent(eventInfo, NET_TPROXY_SOCKET_CLOSE, errorCode != FIREWALL_SUCCESS);
+}
+
+void NetFirewallHisysEvent::SendTproxyRuleAddReport(const std::string &redirectorId, int32_t uid,
+    uint8_t family, int32_t errorCode)
+{
+    NetFirewallEvent eventInfo;
+    eventInfo.redirectorId = redirectorId;
+    eventInfo.uid = uid;
+    eventInfo.family = family;
+    eventInfo.errorType = errorCode;
+    if (errorCode != FIREWALL_SUCCESS) {
+        NetBaseErrorCodeConvertor convertor;
+        eventInfo.errorMsg = convertor.ConvertErrorCode(errorCode);
+    }
+    GetInstance().SendTproxyEvent(eventInfo, NET_TPROXY_RULE_ADD, errorCode != FIREWALL_SUCCESS);
+}
+
+void NetFirewallHisysEvent::SendTproxyRuleClearReport(const std::string &redirectorId, int32_t uid,
+    int32_t errorCode)
+{
+    NetFirewallEvent eventInfo;
+    eventInfo.redirectorId = redirectorId;
+    eventInfo.uid = uid;
+    eventInfo.errorType = errorCode;
+    if (errorCode != FIREWALL_SUCCESS) {
+        NetBaseErrorCodeConvertor convertor;
+        eventInfo.errorMsg = convertor.ConvertErrorCode(errorCode);
+    }
+    GetInstance().SendTproxyEvent(eventInfo, NET_TPROXY_RULE_CLEAR, errorCode != FIREWALL_SUCCESS);
+}
+
+void NetFirewallHisysEvent::SendTproxyEvent(const NetFirewallEvent &event, const std::string &eventName,
+    bool isFault)
+{
+    HiSysEventWrite(HiSysEvent::Domain::NETMANAGER_STANDARD, eventName,
+        isFault ? HiSysEvent::EventType::FAULT : HiSysEvent::EventType::BEHAVIOR,
+        EVENT_KEY_TPROXY_REDIRECTOR_ID, event.redirectorId,
+        EVENT_KEY_TPROXY_UID, event.uid,
+        EVENT_KEY_TPROXY_MARK, static_cast<int32_t>(event.mark),
+        EVENT_KEY_TPROXY_PORT, static_cast<int32_t>(event.port),
+        EVENT_KEY_TPROXY_FAMILY, static_cast<int32_t>(event.family),
+        EVENT_KEY_FIREWALL_ERROR_TYPE, event.errorType,
+        EVENT_KEY_FIREWALL_ERROR_MSG, event.errorMsg);
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

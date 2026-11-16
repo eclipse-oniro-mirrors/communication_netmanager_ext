@@ -250,6 +250,25 @@ int32_t OH_TrafficFilter_AddRedirectRule(
 int32_t OH_TrafficFilter_ClearRedirectRule(OH_TrafficFilter_Redirector* redirector);
 
 /**
+ * @brief Gets the UDP transparent listening socket fd of a redirector
+ * The listening socket is created lazily when the first UDP rule is added successfully.
+ * The fd is owned by the redirector and is invalidated after
+ * {@link OH_TrafficFilter_DestroyRedirector}; the caller must close its local copy.
+ *
+ * @param redirector OH_TrafficFilter_Redirector handle
+ * @param fd Output parameter, the transparent socket fd (<0 means failure)
+ * @return <ul><li>{@link OH_TRAFFICFILTER_OK} on success.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_INVALID_PARAM} if redirector or fd is NULL.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_NOT_FOUND} if the redirector handle is not found.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_TPROXY_NOT_READY} if no UDP rule has been added.</li></ul>
+ *
+ * @permission ohos.permission.kernel.TRAFFIC_FILTER
+ * @since 26.1.0
+ */
+int32_t OH_TrafficFilter_GetTproxyFd(OH_TrafficFilter_Redirector* redirector, int32_t* fd);
+
+/**
  * @brief Queries corresponding process information based on connection information
  *
  * Queries corresponding process information based on five-tuple information

@@ -22,6 +22,7 @@
 #include "nettrafficfilter_redirect_manager.h"
 #include "nettrafficfilter_iptables_command_builder.h"
 #include "net_manager_constants.h"
+#include "net_trafficfilter_type.h"
 
 #define private public
 #define protected public
@@ -227,10 +228,16 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, AddRedirectRule004, TestSize.Level
 
     int32_t createRet = instance_->CreateRedirector(bundleName, groupId, priority, redirectorId);
     TrafficFilterRedirectRule rule = CreateTestRule();
-    rule.protocol_ = 17; // UDP - invalid for current implementation
+    // UDP 已按 RR-30090583 放行（TPROXY 机制），校验链见 nettrafficfilter_tproxy_test.cpp；
+    // 此处 PREROUTING+无UID/无MAC/无接口的 UDP 规则可过校验，成败取决于设备 netsys
+    rule.protocol_ = 17; // UDP
+    rule.proxyPort_ = 0; // UDP 走 TPROXY，proxyPort 不必填
 
     int32_t addRet = instance_->AddRedirectRule(redirectorId, &rule);
-    EXPECT_EQ(addRet, TRAFFICFILTER_ERROR_INVALID_PARAM);
+    EXPECT_TRUE(addRet == TRAFFICFILTER_OK || addRet == OH_TRAFFICFILTER_ERROR_TPROXY_SOCKET_FAIL ||
+        addRet == OH_TRAFFICFILTER_ERROR_MARK_ALLOC_FAIL ||
+        addRet == OH_TRAFFICFILTER_ERROR_IP_COMMAND_FAIL ||
+        addRet == OH_TRAFFICFILTER_ERROR_CHAIN_ATOMIC_FAIL);
 
     // Cleanup
     instance_->DestroyRedirector(redirectorId);
@@ -683,7 +690,7 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, MatchTcpConnection001, TestSize.Le
     tcpInfo.tcpPid_ = 12345;
 
     bool isMatch = instance_->MatchTcpConnection(tcpInfo, "192.168.1.100", 54321,
-                                                "93.184.216.34", 443);
+                                                 "93.184.216.34", 443);
     EXPECT_TRUE(isMatch);
 }
 
@@ -696,7 +703,7 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, MatchTcpConnection002, TestSize.Le
     tcpInfo.tcpRemotePort_ = 443;
 
     bool isMatch = instance_->MatchTcpConnection(tcpInfo, "93.184.216.34", 443,
-                                                "192.168.1.100", 54321); // Reversed
+                                                 "192.168.1.100", 54321); // Reversed
     EXPECT_TRUE(isMatch);
 }
 
@@ -709,7 +716,7 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, MatchTcpConnection003, TestSize.Le
     tcpInfo.tcpRemotePort_ = 443;
 
     bool isMatch = instance_->MatchTcpConnection(tcpInfo, "192.168.1.100", 54321,
-                                                "93.184.216.34", 80); // Wrong port
+                                                 "93.184.216.34", 80); // Wrong port
     EXPECT_FALSE(isMatch);
 }
 
@@ -722,7 +729,7 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, MatchUdpConnection001, TestSize.Le
     udpInfo.udpPid_ = 12345;
 
     bool isMatch = instance_->MatchUdpConnection(udpInfo, "192.168.1.100", 12345,
-                                                "8.8.8.8", 53);
+                                                 "8.8.8.8", 53);
     EXPECT_TRUE(isMatch);
 }
 
@@ -733,7 +740,7 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, MatchUdpConnection002, TestSize.Le
     udpInfo.udpLocalPort_ = 12345;
 
     bool isMatch = instance_->MatchUdpConnection(udpInfo, "8.8.8.8", 53,
-                                                "192.168.1.100", 12345); // Reversed
+                                                 "192.168.1.100", 12345); // Reversed
     EXPECT_TRUE(isMatch);
 }
 
@@ -1379,7 +1386,7 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, UnregisterTrafficFilterObserver002
     std::string bundleName = "com.example.observer002";
     sptr<NetTrafficFilterRedirectManager::TrafficFilterHapObserver> observer =
         new NetTrafficFilterRedirectManager::TrafficFilterHapObserver(
-            instance_->weak_from_this(), bundleName, uid);
+            *instance_, bundleName, uid);
     instance_->uidToObserverMap_[uid] = observer;
 
     instance_->UnregisterTrafficFilterObserver(uid, observer.GetRefPtr());
@@ -1394,10 +1401,10 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, UnregisterTrafficFilterObserver003
     std::string bundleName = "com.example.observer003";
     sptr<NetTrafficFilterRedirectManager::TrafficFilterHapObserver> observer1 =
         new NetTrafficFilterRedirectManager::TrafficFilterHapObserver(
-            instance_->weak_from_this(), bundleName, uid);
+            *instance_, bundleName, uid);
     sptr<NetTrafficFilterRedirectManager::TrafficFilterHapObserver> observer2 =
         new NetTrafficFilterRedirectManager::TrafficFilterHapObserver(
-            instance_->weak_from_this(), bundleName, uid);
+            *instance_, bundleName, uid);
     instance_->uidToObserverMap_[uid] = observer1;
 
     instance_->UnregisterTrafficFilterObserver(uid, observer2.GetRefPtr());
@@ -1429,10 +1436,10 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, UnregisterTrafficFilterObserver005
     std::string bundleName2 = "com.example.observer005b";
     sptr<NetTrafficFilterRedirectManager::TrafficFilterHapObserver> observer1 =
         new NetTrafficFilterRedirectManager::TrafficFilterHapObserver(
-            instance_->weak_from_this(), bundleName1, uid1);
+            *instance_, bundleName1, uid1);
     sptr<NetTrafficFilterRedirectManager::TrafficFilterHapObserver> observer2 =
         new NetTrafficFilterRedirectManager::TrafficFilterHapObserver(
-            instance_->weak_from_this(), bundleName2, uid2);
+            *instance_, bundleName2, uid2);
     instance_->uidToObserverMap_[uid1] = observer1;
     instance_->uidToObserverMap_[uid2] = observer2;
 
@@ -1453,7 +1460,7 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, UnregisterTrafficFilterObserver006
     std::string bundleName = "com.example.observer006";
     sptr<NetTrafficFilterRedirectManager::TrafficFilterHapObserver> observer =
         new NetTrafficFilterRedirectManager::TrafficFilterHapObserver(
-            instance_->weak_from_this(), bundleName, uid);
+            *instance_, bundleName, uid);
     instance_->uidToObserverMap_[uid] = observer;
 
     instance_->UnregisterTrafficFilterObserver(uid, nullptr);
@@ -1521,7 +1528,7 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, DestroyRedirector004, TestSize.Lev
 
     sptr<NetTrafficFilterRedirectManager::TrafficFilterHapObserver> observer =
         new NetTrafficFilterRedirectManager::TrafficFilterHapObserver(
-            instance_->weak_from_this(), bundleName, testUid);
+            *instance_, bundleName, testUid);
     instance_->uidToObserverMap_[testUid] = observer;
 
     int32_t ret = instance_->DestroyRedirector(redirectorId);
@@ -1553,7 +1560,7 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, DestroyRedirector005, TestSize.Lev
 
     sptr<NetTrafficFilterRedirectManager::TrafficFilterHapObserver> observer =
         new NetTrafficFilterRedirectManager::TrafficFilterHapObserver(
-            instance_->weak_from_this(), bundleName, testUid);
+            *instance_, bundleName, testUid);
     instance_->uidToObserverMap_[testUid] = observer;
 
     int32_t ret = instance_->DestroyRedirector(redirectorId1);
@@ -1635,10 +1642,10 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, DestroyRedirector008, TestSize.Lev
 
     sptr<NetTrafficFilterRedirectManager::TrafficFilterHapObserver> observer1 =
         new NetTrafficFilterRedirectManager::TrafficFilterHapObserver(
-            instance_->weak_from_this(), bundleName1, testUid1);
+            *instance_, bundleName1, testUid1);
     sptr<NetTrafficFilterRedirectManager::TrafficFilterHapObserver> observer2 =
         new NetTrafficFilterRedirectManager::TrafficFilterHapObserver(
-            instance_->weak_from_this(), bundleName2, testUid2);
+            *instance_, bundleName2, testUid2);
     instance_->uidToObserverMap_[testUid1] = observer1;
     instance_->uidToObserverMap_[testUid2] = observer2;
 

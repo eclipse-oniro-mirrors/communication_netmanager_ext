@@ -296,6 +296,11 @@ struct TrafficFilterRedirectRule final : public Parcelable {
     uint32_t uidEnd_;
     TrafficFilterIPAddress proxyIp_;
     uint16_t proxyPort_;
+    uint8_t srcMac_[6] = {0};
+    bool srcMacEnabled_ = false;
+    uint16_t tproxyLocalPort_ = 0;
+    uint32_t tproxyMark_ = 0;
+    uint32_t tproxyTableId_ = 0;
 
     bool Marshalling(Parcel &parcel) const override;
     static sptr<TrafficFilterRedirectRule> Unmarshalling(Parcel &parcel);
@@ -303,6 +308,9 @@ struct TrafficFilterRedirectRule final : public Parcelable {
 private:
     bool MarshallingUidAndProxyFields(Parcel &parcel) const;
     bool UnmarshalMatchAndInterfaceFields(Parcel &parcel);
+    bool UnmarshalUidAndProxyFields(Parcel &parcel);
+    bool UnmarshalSrcMacFields(Parcel &parcel);
+    bool UnmarshalTproxyFields(Parcel &parcel);
 };
 
 struct TrafficFilterConfig final : public Parcelable {

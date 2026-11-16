@@ -214,6 +214,36 @@ typedef enum OH_TrafficFilter_ErrCode {
      * @since 26.0.0
      */
     OH_TRAFFICFILTER_ERROR_NFQUEUE_ERROR = (OH_TRAFFICFILTER_E_BASE + 105),
+
+    /**
+     * @brief TPROXY listening socket creation failed
+     * @since 26.1.0
+     */
+    OH_TRAFFICFILTER_ERROR_TPROXY_SOCKET_FAIL = (OH_TRAFFICFILTER_E_BASE + 106),
+
+    /**
+     * @brief No UDP rule has been added, TPROXY listening socket is not ready
+     * @since 26.1.0
+     */
+    OH_TRAFFICFILTER_ERROR_TPROXY_NOT_READY = (OH_TRAFFICFILTER_E_BASE + 107),
+
+    /**
+     * @brief Resource allocation exhausted (mark or table ID)
+     * @since 26.1.0
+     */
+    OH_TRAFFICFILTER_ERROR_MARK_ALLOC_FAIL = (OH_TRAFFICFILTER_E_BASE + 108),
+
+    /**
+     * @brief Policy routing command execution failed
+     * @since 26.1.0
+     */
+    OH_TRAFFICFILTER_ERROR_IP_COMMAND_FAIL = (OH_TRAFFICFILTER_E_BASE + 109),
+
+    /**
+     * @brief TPROXY rule installation failed and was rolled back
+     * @since 26.1.0
+     */
+    OH_TRAFFICFILTER_ERROR_CHAIN_ATOMIC_FAIL = (OH_TRAFFICFILTER_E_BASE + 110),
 } OH_TrafficFilter_ErrCode;
 
 /**
@@ -1064,6 +1094,31 @@ typedef struct OH_TrafficFilter_RedirectRule {
      * @since 26.0.0
      */
     uint16_t proxyPort;
+    /**
+     * @brief Source MAC address match (valid only when srcMacEnabled is non-zero)
+     * @since 26.1.0
+     */
+    uint8_t srcMac[6];
+    /**
+     * @brief Whether source MAC match is enabled (0 means disabled)
+     * @since 26.1.0
+     */
+    uint8_t srcMacEnabled;
+    /**
+     * @brief TPROXY listening port (valid only when size covers this field; 0 means SA auto-allocates)
+     * @since 26.1.0
+     */
+    uint16_t tproxyLocalPort;
+    /**
+     * @brief TPROXY fwmark (0 means SA auto-allocates; applications normally leave it 0)
+     * @since 26.1.0
+     */
+    uint32_t tproxyMark;
+    /**
+     * @brief TPROXY policy routing table ID (0 means SA auto-allocates; applications normally leave it 0)
+     * @since 26.1.0
+     */
+    uint32_t tproxyTableId;
 } OH_TrafficFilter_RedirectRule;
 
 #ifdef __cplusplus

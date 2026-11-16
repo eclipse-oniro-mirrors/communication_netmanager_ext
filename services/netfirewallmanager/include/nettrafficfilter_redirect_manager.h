@@ -26,6 +26,7 @@
 #include <vector>
 #include "netfirewall_common.h"
 #include "nettrafficfilter_redirector_context.h"
+#include "nettrafficfilter_tproxy_resource_allocator.h"
 #include "application_state_observer_stub.h"
 #include "app_mgr_client.h"
 #include "net_port_states_info.h"
@@ -44,11 +45,19 @@ public:
     int32_t AddRedirectRule(const std::string& redirectorId, const TrafficFilterRedirectRule* rule);
     int32_t ClearRedirectRule(const std::string& redirectorId);
 
+    int32_t EnsureTproxyResource(const std::string& redirectorId, TrafficFilterIPFamily ruleFamily,
+        const TrafficFilterRedirectRule& rule);
+    int32_t GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd);
+    int32_t SetPolicyRouting(uint32_t mark, uint32_t tableId, uint8_t family);
+    int32_t CleanupPolicyRouting(uint32_t mark, uint32_t tableId, uint8_t family);
+    int32_t ReleaseTproxyResource(const std::string& redirectorId);
+    int32_t AppendRulesAtomic(const std::vector<std::string>& cmds, TrafficFilterIPFamily family);
+
     int32_t DestroyRedirectorsByBundleName(const std::string& bundleName);
 
     int32_t PauseAllRedirectors();
     int32_t ResumeAllRedirectors();
-    int32_t ResumeAllRedirectorsLocked();
+    int32_t ResumeAllRedirectorsLocked(std::unique_lock<std::mutex>& lock);
     int32_t ResumeRedirectorsByBundleName(const std::string& bundleName);
 
     int32_t GlobalEnableTrafficFilter();
@@ -88,6 +97,7 @@ private:
     int32_t CleanupRedirectorsByBundleName(const std::string& bundleName, int32_t uid, int32_t pid);
     std::string GenerateRedirectorId();
     static bool ValidateRedirectRuleFields(const TrafficFilterRedirectRule& rule);
+    static bool ValidateUdpRuleConstraints(const TrafficFilterRedirectRule& rule);
     static bool ValidateCreateRedirectorParams(const std::string& bundleName, uint32_t groupId, uint32_t priority);
     static bool ValidateIPFamilyConsistency(const TrafficFilterIPMatch& srcIp, const TrafficFilterIPMatch& dstIp);
     static TrafficFilterIPFamily DetermineRuleFamily(const TrafficFilterRedirectRule& rule);
@@ -110,6 +120,49 @@ private:
     int32_t RollbackRedirectorRules(const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
         const std::string& chainName, const std::vector<TrafficFilterRedirectRule>& oldRules,
         const std::set<TrafficFilterHookPoint>& affectedHookPoints);
+
+    /* TPROXY 资源保障（EnsureTproxyResource 拆分） */
+    bool FindRedirectorById(const std::string& redirectorId,
+        std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector);
+    void RollbackTproxyAllocation(const TproxyResourceRes& allocated, uint8_t resourceFamily,
+        int32_t tproxyId, int32_t tproxyFd, bool cleanupPolicy);
+    int32_t CommitTproxyResource(const std::string& redirectorId,
+        const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+        const TproxyResourceRes& allocated, uint8_t resourceFamily,
+        int32_t tproxyId, int32_t tproxyFd);
+
+    /* AddRedirectRule 拆分 */
+    int32_t EnsureUdpTproxyBeforeAdd(const std::string& redirectorId,
+        const TrafficFilterRedirectRule& rule, TrafficFilterIPFamily& udpFamily);
+    int32_t ApplyUdpRuleAfterPrepare(std::unique_lock<std::mutex>& lock,
+        const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+        const std::string& redirectorId, const TrafficFilterRedirectRule& rule,
+        const std::string& chainName, bool hasUdpRule,
+        const std::vector<TrafficFilterRedirectRule>& oldRules, TrafficFilterIPFamily udpFamily);
+    bool AppendTproxyRuleIo(const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+        const std::vector<std::string>& chainCmds, const std::vector<std::string>& pauseCmds,
+        const std::vector<std::string>& ruleCmds, TrafficFilterIPFamily udpFamily, bool hasUdpRule);
+    int32_t ApplyTcpRuleAfterPrepare(const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+        const std::string& chainName, const std::vector<TrafficFilterRedirectRule>& oldRules,
+        TrafficFilterHookPoint newHookPoint, const std::set<TrafficFilterHookPoint>& affectedHookPoints);
+    void HandleGlobalDisabledAfterAdd(const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector);
+
+    /* 跳转规则删除与暂停标记（Clear/Pause/Resume 共用） */
+    void RemoveJumpRulesForChain(const std::string& chainName,
+        const std::set<TrafficFilterHookPoint>& usedHookPoints);
+    void SetTproxyPauseMarkerIoOut(std::unique_lock<std::mutex>& lock,
+        const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+        const std::string& chainName, bool pause);
+    int32_t UpdateGlobalJumpRulesBothFamilies(TrafficFilterHookPoint hookPoint);
+    std::set<TrafficFilterHookPoint> CollectHookPointsToReorder();
+
+    /* DestroyRedirectorInternal / ReleaseTproxyResource 拆分 */
+    int32_t ReleaseAndCleanupRedirectorIo(std::unique_lock<std::mutex>& lock,
+        const std::string& redirectorId, const std::string& bundleName, const std::string& chainName,
+        const std::set<TrafficFilterHookPoint>& usedHookPoints);
+    void CleanupObserverAfterDestroy(int32_t callingUid);
+    void ReleaseTproxyResourceIo(const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+        const std::string& redirectorId, const TproxyResource& res, const std::string& chainBase);
 
     void SortRedirectorList();
     int32_t UpdateGlobalJumpRules(TrafficFilterHookPoint hookPoint, TrafficFilterIPFamily family);

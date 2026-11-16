@@ -16,6 +16,7 @@
 #ifndef NETFIREWALL_HISYSEVENT_H
 #define NETFIREWALL_HISYSEVENT_H
 
+#include <cstdint>
 #include <string>
 
 #include "netfirewall_parcel.h"
@@ -28,6 +29,11 @@ struct NetFirewallEvent {
     int32_t userId = 100;
     int32_t errorType = 0;
     std::string errorMsg;
+    std::string redirectorId;
+    int32_t uid = 0;
+    uint32_t mark = 0;
+    uint16_t port = 0;
+    uint8_t family = 0;
 };
 
 class NetFirewallHisysEvent {
@@ -71,8 +77,18 @@ public:
      */
     static void SendInitDefaultRequestReport(const int32_t userId, int32_t &errorCode);
 
+    static void SendTproxySocketOpenReport(const std::string &redirectorId, int32_t uid, uint32_t mark,
+        uint16_t port, uint8_t family, int32_t errorCode);
+    static void SendTproxySocketCloseReport(const std::string &redirectorId, int32_t uid, uint32_t mark,
+        int32_t errorCode);
+    static void SendTproxyRuleAddReport(const std::string &redirectorId, int32_t uid, uint8_t family,
+        int32_t errorCode);
+    static void SendTproxyRuleClearReport(const std::string &redirectorId, int32_t uid, int32_t errorCode);
+
 private:
     NetFirewallHisysEvent() = default;
+
+    void SendTproxyEvent(const NetFirewallEvent &event, const std::string &eventName, bool isFault);
 
     void SendNetFirewallRuleFault(const NetFirewallEvent &event, const std::string &eventName);
 

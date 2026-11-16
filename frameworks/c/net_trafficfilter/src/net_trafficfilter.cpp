@@ -66,6 +66,15 @@ int32_t OH_TrafficFilter_ClearRedirectRule(OH_TrafficFilter_Redirector* redirect
     return RedirectorAdapterManager::GetInstance().ClearRedirectRule(redirector);
 }
 
+int32_t OH_TrafficFilter_GetTproxyFd(OH_TrafficFilter_Redirector* redirector, int32_t* fd)
+{
+    if (redirector == nullptr || fd == nullptr) {
+        NETMGR_EXT_LOG_E("GetTproxyFd: redirector or fd is NULL");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    return RedirectorAdapterManager::GetInstance().GetTproxyFd(redirector, fd);
+}
+
 int32_t OH_TrafficFilter_QueryProcess(const OH_TrafficFilter_ConnectionInfo* connectionInfo,
     OH_TrafficFilter_ProcessInfo* processInfo)
 {
