@@ -860,13 +860,21 @@ void NetTrafficFilterIptablesCommandBuilder::BuildTproxyPreroutingRuleCmd(
           .append(FormatIPMatch(rule.srcIp_, true))
           .append(FormatIPMatch(rule.dstIp_, false))
           .append(FormatPortMatch(rule.srcPort_, true, NETTRAFFICFILTER_PROTO_UDP))
-          .append(FormatPortMatch(rule.dstPort_, false, NETTRAFFICFILTER_PROTO_UDP))
-          .append(" ! -i lo");
+          .append(FormatPortMatch(rule.dstPort_, false, NETTRAFFICFILTER_PROTO_UDP));
     if (rule.inInterface_.enabled_) {                       // 入接口
-        cmdStr.append(" ").append(FormatInterfaceMatch(rule.inInterface_, true));
+        /* 显式入接口本身已排除 lo，再拼 "! -i lo" 会形成重复 -i。
+         * FormatInterfaceMatch 自带前导空格，不能再额外 append(" ")，
+         * 否则会出现双空格，ForkExec 切分后产生空参数，iptables 直接报错。 */
+        cmdStr.append(FormatInterfaceMatch(rule.inInterface_, true));
+    } else {
+        cmdStr.append(" ! -i lo");
     }
     if (rule.srcMacEnabled_) {
-        cmdStr.append(" ").append(FormatMacMatch(rule.srcMac_));
+        const std::string macMatch = FormatMacMatch(rule.srcMac_);
+        if (macMatch.empty()) {
+            return;
+        }
+        cmdStr.append(" ").append(macMatch);
     }
     if (snprintf_s(cmd, sizeof(cmd), sizeof(cmd) - 1, " -m mark --mark 0/0x%x", TPROXY_MARK_MASK) < 0) {
         NETMGR_EXT_LOG_E("BuildTproxyPreroutingRuleCmd guard snprintf_s failed");
@@ -903,11 +911,16 @@ void NetTrafficFilterIptablesCommandBuilder::BuildTproxyOutputRuleCmd(
           .append(FormatPortMatch(rule.srcPort_, true, NETTRAFFICFILTER_PROTO_UDP))
           .append(FormatPortMatch(rule.dstPort_, false, NETTRAFFICFILTER_PROTO_UDP));
     if (rule.outInterface_.enabled_) {                      // 出接口仅 OUTPUT 合法
-        cmdStr.append(" ").append(FormatInterfaceMatch(rule.outInterface_, false));
+        /* FormatInterfaceMatch 自带前导空格，避免双空格产生空参数 */
+        cmdStr.append(FormatInterfaceMatch(rule.outInterface_, false));
     }
     const bool hasUidMatch = rule.uidStart_ != UINT32_MAX && rule.uidEnd_ != UINT32_MAX;
     if (hasUidMatch) {
-        cmdStr.append(" ").append(FormatUidMatch(rule.uidStart_, rule.uidEnd_));
+        const std::string uidMatch = FormatUidMatch(rule.uidStart_, rule.uidEnd_);
+        if (uidMatch.empty()) {
+            return;
+        }
+        cmdStr.append(" ").append(uidMatch);
     }
     if (snprintf_s(cmd, sizeof(cmd), sizeof(cmd) - 1, " -m mark --mark 0/0x%x", TPROXY_MARK_MASK) < 0) {
         NETMGR_EXT_LOG_E("BuildTproxyOutputRuleCmd guard snprintf_s failed");

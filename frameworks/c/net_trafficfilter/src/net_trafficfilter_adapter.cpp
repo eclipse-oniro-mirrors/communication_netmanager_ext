@@ -1203,12 +1203,14 @@ int32_t RedirectorAdapterManager::GetTproxyFd(OH_TrafficFilter_Redirector* redir
         static_cast<int32_t>(getuid()), *fd);
     if (ret != OH_TRAFFICFILTER_OK) {
         NETMGR_EXT_LOG_E("GetTproxyFd failed, ret=%{public}d", ret);
-        return ret;
+        const bool isPublicError = ret == OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED ||
+            (ret >= OH_TRAFFICFILTER_ERROR_INVALID_PARAM && ret <= OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
+        return isPublicError ? ret : OH_TRAFFICFILTER_ERROR_TPROXY_ERROR;
     }
     if (*fd < 0) {
         /* fd 必须经 Binder fd 通道过户（框架 ReadFileDescriptor 内部 dup） */
         NETMGR_EXT_LOG_E("GetTproxyFd: invalid fd after IPC");
-        return OH_TRAFFICFILTER_ERROR_TPROXY_SOCKET_FAIL;
+        return OH_TRAFFICFILTER_ERROR_TPROXY_ERROR;
     }
     return OH_TRAFFICFILTER_OK;
 }

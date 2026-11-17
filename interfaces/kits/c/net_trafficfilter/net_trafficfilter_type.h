@@ -216,34 +216,14 @@ typedef enum OH_TrafficFilter_ErrCode {
     OH_TRAFFICFILTER_ERROR_NFQUEUE_ERROR = (OH_TRAFFICFILTER_E_BASE + 105),
 
     /**
-     * @brief TPROXY listening socket creation failed
+     * @brief TPROXY-based UDP redirection failed
+     *
+     * Covers transparent socket creation failure, TPROXY resource allocation
+     * exhaustion, policy routing or rule installation failure, and service
+     * unavailable or IPC failure.
      * @since 26.1.0
      */
-    OH_TRAFFICFILTER_ERROR_TPROXY_SOCKET_FAIL = (OH_TRAFFICFILTER_E_BASE + 106),
-
-    /**
-     * @brief No UDP rule has been added, TPROXY listening socket is not ready
-     * @since 26.1.0
-     */
-    OH_TRAFFICFILTER_ERROR_TPROXY_NOT_READY = (OH_TRAFFICFILTER_E_BASE + 107),
-
-    /**
-     * @brief Resource allocation exhausted (mark or table ID)
-     * @since 26.1.0
-     */
-    OH_TRAFFICFILTER_ERROR_MARK_ALLOC_FAIL = (OH_TRAFFICFILTER_E_BASE + 108),
-
-    /**
-     * @brief Policy routing command execution failed
-     * @since 26.1.0
-     */
-    OH_TRAFFICFILTER_ERROR_IP_COMMAND_FAIL = (OH_TRAFFICFILTER_E_BASE + 109),
-
-    /**
-     * @brief TPROXY rule installation failed and was rolled back
-     * @since 26.1.0
-     */
-    OH_TRAFFICFILTER_ERROR_CHAIN_ATOMIC_FAIL = (OH_TRAFFICFILTER_E_BASE + 110),
+    OH_TRAFFICFILTER_ERROR_TPROXY_ERROR = (OH_TRAFFICFILTER_E_BASE + 106),
 } OH_TrafficFilter_ErrCode;
 
 /**
@@ -1110,12 +1090,16 @@ typedef struct OH_TrafficFilter_RedirectRule {
      */
     uint16_t tproxyLocalPort;
     /**
-     * @brief TPROXY fwmark (0 means SA auto-allocates; applications normally leave it 0)
+     * @brief TPROXY resource index (0 means SA auto-allocates; valid range is 1-255).
+     * The raw fwmark is derived internally. Legacy raw fwmark values in the TPROXY mark
+     * segment are also accepted for compatibility.
      * @since 26.1.0
      */
     uint32_t tproxyMark;
     /**
-     * @brief TPROXY policy routing table ID (0 means SA auto-allocates; applications normally leave it 0)
+     * @brief TPROXY policy routing table index (0 means SA auto-allocates; valid range is 1-255).
+     * The raw table ID is derived internally. Legacy raw table IDs (900-1155) are also
+     * accepted for compatibility.
      * @since 26.1.0
      */
     uint32_t tproxyTableId;

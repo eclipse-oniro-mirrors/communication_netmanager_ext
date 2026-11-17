@@ -22,6 +22,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "ffrt.h"
 #include "netfirewall_common.h"
 
 namespace OHOS {
@@ -38,6 +39,8 @@ struct TproxyResource {
     uint8_t family = 0;      // AF_INET / AF_INET6（首条 UDP 规则声明）
     uint32_t tproxyMark = 0; // fwmark
     uint32_t tableId = 0;    // 策略路由表 ID
+    uint64_t backendGeneration = 0; // 创建 socket 时的 SA 1158 服务代次
+    bool recoveryNeeded = false;    // 数据面待重建；旧代次 tproxyId 禁止再用于 Close
     bool valid = false;
 };
 
@@ -79,7 +82,7 @@ public:
      * （持本锁后短暂取 manager.mutex_ 做查表校验），全局不存在前一种
      * 嵌套路径，故无 ABBA 死锁。
      */
-    std::mutex& GetRuleMutex() { return ruleMutex_; }
+    ffrt::mutex& GetRuleMutex() { return ruleMutex_; }
 
 private:
     std::string redirectorId_;
@@ -92,7 +95,7 @@ private:
     int32_t callingUid_;
     int32_t callingPid_;
     TproxyResource tproxyResource_;
-    std::mutex ruleMutex_;
+    ffrt::mutex ruleMutex_;
 };
 
 } // namespace NetManagerStandard

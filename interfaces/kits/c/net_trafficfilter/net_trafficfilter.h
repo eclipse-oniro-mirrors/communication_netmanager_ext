@@ -188,7 +188,8 @@ int32_t OH_TrafficFilter_ClearPacketRule(OH_TrafficFilter_PacketController* cont
  *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied.</li>
  *     <li>{@link OH_TRAFFICFILTER_ERROR_GROUP_ID_IN_USE} when group_id already exists.</li>
  *     <li>{@link OH_TRAFFICFILTER_ERROR_INVALID_PARAM} if priority is invalid.</li>
- *     <li>{@link OH_TRAFFICFILTER_ERROR_NFQUEUE_ERROR} if NFQueue initialization fails.</li></ul>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_NFQUEUE_ERROR} if NFQueue initialization fails.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_TPROXY_ERROR} if TPROXY resource recovery fails.</li></ul>
  *
  * @release TrafficFilter/OH_TrafficFilter_DestroyRedirector {redirector}
  * @permission ohos.permission.kernel.TRAFFIC_FILTER
@@ -226,7 +227,9 @@ int32_t OH_TrafficFilter_DestroyRedirector(OH_TrafficFilter_Redirector* redirect
  * @return <ul><li>{@link OH_TRAFFICFILTER_OK} on success.</li>
  *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied.</li>
  *     <li>{@link OH_TRAFFICFILTER_ERROR_INVALID_PARAM} if redirector or rule is NULL.</li>
- *     <li>{@link OH_TRAFFICFILTER_ERROR_TOO_MANY_RULES} if too many rules added.</li></ul>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_TOO_MANY_RULES} if too many rules added.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_TPROXY_ERROR} if UDP TPROXY resource allocation,
+ *         policy routing, or rule installation fails.</li></ul>
 
  * @permission ohos.permission.kernel.TRAFFIC_FILTER
  * @since 26.0.0
@@ -251,17 +254,24 @@ int32_t OH_TrafficFilter_ClearRedirectRule(OH_TrafficFilter_Redirector* redirect
 
 /**
  * @brief Gets the UDP transparent listening socket fd of a redirector
- * The listening socket is created lazily when the first UDP rule is added successfully.
- * The fd is owned by the redirector and is invalidated after
- * {@link OH_TrafficFilter_DestroyRedirector}; the caller must close its local copy.
  *
- * @param redirector OH_TrafficFilter_Redirector handle
- * @param fd Output parameter, the transparent socket fd (<0 means failure)
+ * Gets the UDP transparent listening socket fd of a redirector.
+ * The listening socket is created lazily when the first UDP rule is added successfully.
+ * The returned fd is a duplicate of the redirector's transparent socket. The caller owns the returned
+ * fd and must close() it when no longer needed. Destroying the redirector closes its own socket fd,
+ * but does not close the returned duplicate.
+ * The returned fd can be used with recvmsg() to receive redirected UDP packets. The original
+ * destination address is carried in the IP_ORIGDSTADDR / IPV6_ORIGDSTADDR control message.
+ *
+ * @param redirector OH_TrafficFilter_Redirector handle. Cannot be NULL.
+ * @param fd Output parameter, the transparent socket fd (<0 means failure). Cannot be NULL.
  * @return <ul><li>{@link OH_TRAFFICFILTER_OK} on success.</li>
- *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied or the redirector
+ *         does not belong to the caller.</li>
  *     <li>{@link OH_TRAFFICFILTER_ERROR_INVALID_PARAM} if redirector or fd is NULL.</li>
  *     <li>{@link OH_TRAFFICFILTER_ERROR_NOT_FOUND} if the redirector handle is not found.</li>
- *     <li>{@link OH_TRAFFICFILTER_ERROR_TPROXY_NOT_READY} if no UDP rule has been added.</li></ul>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_TPROXY_ERROR} if no UDP rule has been added, the
+ *         transparent socket fd cannot be duplicated, or the service is unavailable.</li></ul>
  *
  * @permission ohos.permission.kernel.TRAFFIC_FILTER
  * @since 26.1.0

@@ -146,6 +146,26 @@ bool TproxyResourceAllocator::IsPreferredTableIdValid(uint32_t tableId)
     return tableId >= TABLE_ID_BASE && tableId < TABLE_ID_BASE + TABLE_ID_MAX_COUNT;
 }
 
+bool TproxyResourceAllocator::NormalizeRequestedIds(uint32_t &mark, uint32_t &tableId)
+{
+    if (mark != 0) {
+        if (mark <= MARK_MAX_COUNT) {
+            mark <<= MARK_BIT_SHIFT;
+        } else if ((mark & ~MARK_MASK) != 0) {
+            return false;
+        }
+    }
+    if (tableId != 0) {
+        constexpr uint32_t maxIndex = TABLE_ID_MAX_COUNT - 1;
+        if (tableId <= maxIndex) {
+            tableId = TABLE_ID_BASE + tableId - 1;
+        } else if (tableId < TABLE_ID_BASE || tableId >= TABLE_ID_BASE + TABLE_ID_MAX_COUNT) {
+            return false;
+        }
+    }
+    return true;
+}
+
 uint16_t TproxyResourceAllocator::ProbeFreePort(uint8_t family)
 {
     int32_t saFamily = (family == AF_INET6) ? AF_INET6 : AF_INET;
@@ -202,7 +222,7 @@ bool TproxyResourceAllocator::Acquire(TproxyResourceRes &res, uint8_t family, ui
         return false;
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<ffrt::mutex> lock(mutex_);
     uint32_t mark = (preferredMark != 0) ? AcquireSpecifiedMarkLocked(preferredMark) :
         AcquireMarkLocked();
     if (mark == 0) {
@@ -223,7 +243,7 @@ bool TproxyResourceAllocator::Acquire(TproxyResourceRes &res, uint8_t family, ui
 void TproxyResourceAllocator::Release(const TproxyResourceRes &res)
 {
     // localPort 由 bind 试探得来、无位图记录，无需归还
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<ffrt::mutex> lock(mutex_);
     ReleaseTableIdLocked(res.tableId);
     ReleaseMarkLocked(res.mark);
 }

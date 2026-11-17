@@ -678,7 +678,7 @@ int32_t NetFirewallStub::OnGetTproxyFd(MessageParcel &data, MessageParcel &reply
         if (fd >= 0) {
             close(fd);
         }
-        return FIREWALL_SUCCESS;
+        return ret;
     }
     if (!reply.WriteFileDescriptor(fd)) {
         close(fd);

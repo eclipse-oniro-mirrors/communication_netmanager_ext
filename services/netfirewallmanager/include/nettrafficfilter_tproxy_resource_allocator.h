@@ -41,15 +41,23 @@
 
 #include <cstdint>
 #include <mutex>
+#include "ffrt.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
 
-/** 一次申请拿到的三项资源（0 表示未分配） */
+/** 一次申请拿到的三项资源（0 表示未分配）。
+ *  resourceFamily / tproxyId / tproxyFd 由 EnsureTproxyResource 在后续阶段写入，
+ *  便于 OpenTproxySocketWithRetry / RollbackTproxyAllocation / CommitTproxyResource
+ *  共享上下文而不必层层透传参数。 */
 struct TproxyResourceRes {
     uint32_t mark = 0;
     uint32_t tableId = 0;
     uint16_t localPort = 0;   /* bind 试探探测到的可用端口 */
+    uint8_t family = 0;       /* 规则族（AF_INET / AF_INET6），由调用方在 OpenTproxySocketWithRetry 前设置 */
+    int32_t tproxyId = -1;    /* base 侧 TproxySocketOpen 返回的 id */
+    int32_t tproxyFd = -1;    /* base 侧 TproxySocketOpen 返回的监听 fd */
+    uint64_t backendGeneration = 0; /* Open 前捕获的 SA 1158 代次，用于失败回滚防重号误关 */
 };
 
 class TproxyResourceAllocator {
@@ -84,6 +92,13 @@ public:
     /** 应用显式指定的 tableId 是否落在 900+idx 段内（0 表示自动分配，视为有效） */
     static bool IsPreferredTableIdValid(uint32_t tableId);
 
+    /**
+     * 将对外逻辑编号（0=自动分配、1~255）归一化为内部原始 mark/tableId。
+     * 兼容旧版原始值：mark 仅允许 bit21-28，tableId 允许 900~1155。
+     * @return false 表示取值非法
+     */
+    static bool NormalizeRequestedIds(uint32_t &mark, uint32_t &tableId);
+
 private:
     TproxyResourceAllocator() = default;
     ~TproxyResourceAllocator() = default;
@@ -97,7 +112,7 @@ private:
     uint32_t AcquireSpecifiedTableIdLocked(uint32_t tableId);
     void ReleaseTableIdLocked(uint32_t tableId);
 
-    std::mutex mutex_;
+    ffrt::mutex mutex_;
 
     // mark：bit21-28，mark=0 保留（表示未打标），可用 255 档
     static constexpr uint32_t MARK_MASK = 0x1FE00000;

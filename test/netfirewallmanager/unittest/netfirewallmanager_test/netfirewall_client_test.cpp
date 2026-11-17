@@ -726,5 +726,19 @@ HWTEST_F(NetFirewallClientTest, SendVerdict001, TestSize.Level1)
     int32_t ret = netFirewallClient->SendVerdict(0, 0, 0, 0);
     EXPECT_EQ(ret, FIREWALL_ERR_PERMISSION_DENIED);
 }
+
+/**
+ * @tc.name: GetTproxyFd001
+ * @tc.desc: GetTproxyFd is gated by traffic-filter permission.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallClientTest, GetTproxyFd001, TestSize.Level1)
+{
+    std::shared_ptr<NetFirewallClient> netFirewallClient = std::make_shared<NetFirewallClient>();
+    int32_t fd = -1;
+    int32_t ret = netFirewallClient->GetTproxyFd("redirector_test_123", 100, fd);
+    EXPECT_EQ(ret, FIREWALL_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(fd, -1);
+}
 } // namespace NetManagerStandard
 } // namespace OHOS

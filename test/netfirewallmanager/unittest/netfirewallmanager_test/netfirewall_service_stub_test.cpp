@@ -14,7 +14,9 @@
  */
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #ifdef GTEST_API_
 #define private public
@@ -123,15 +125,32 @@ public:
     void TearDown();
     static inline std::shared_ptr<NetFirewallStub> instance_ = std::make_shared<MockNetFirewallServiceStub>();
     static int32_t SendRemoteRequest(MessageParcel &data, int32_t code);
+    int32_t receivedFd_ = -1;
 };
 
 void NetFirewallServiceStubTest::SetUpTestCase() {}
 
 void NetFirewallServiceStubTest::TearDownTestCase() {}
 
-void NetFirewallServiceStubTest::SetUp() {}
+void NetFirewallServiceStubTest::SetUp()
+{
+    MockNetFirewallServiceStub::tproxyRet_ = FIREWALL_SUCCESS;
+    MockNetFirewallServiceStub::tproxyFd_ = -1;
+    receivedFd_ = -1;
+}
 
-void NetFirewallServiceStubTest::TearDown() {}
+void NetFirewallServiceStubTest::TearDown()
+{
+    if (MockNetFirewallServiceStub::tproxyFd_ >= 0) {
+        close(MockNetFirewallServiceStub::tproxyFd_);
+    }
+    if (receivedFd_ >= 0) {
+        close(receivedFd_);
+    }
+    MockNetFirewallServiceStub::tproxyRet_ = FIREWALL_SUCCESS;
+    MockNetFirewallServiceStub::tproxyFd_ = -1;
+    receivedFd_ = -1;
+}
 
 int32_t NetFirewallServiceStubTest::SendRemoteRequest(MessageParcel &data, int32_t code)
 {
@@ -1149,6 +1168,75 @@ HWTEST_F(NetFirewallServiceStubTest, OnSendVerdictFullParams, TestSize.Level1)
     data.WriteInt32(0);
     int32_t ret = instance_->OnSendVerdict(data, reply);
     EXPECT_NE(ret, NETMANAGER_EXT_ERR_READ_DATA_FAIL);
+}
+
+/**
+ * @tc.name: OnGetTproxyFd001
+ * @tc.desc: Missing redirectorId is rejected as a read-data failure.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceStubTest, OnGetTproxyFd001, TestSize.Level1)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    EXPECT_EQ(instance_->OnGetTproxyFd(data, reply), NETMANAGER_EXT_ERR_READ_DATA_FAIL);
+}
+
+/**
+ * @tc.name: OnGetTproxyFd002
+ * @tc.desc: Success without a valid fd writes the result only and closes nothing.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceStubTest, OnGetTproxyFd002, TestSize.Level1)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteString("redirector_test_123"));
+
+    EXPECT_EQ(instance_->OnGetTproxyFd(data, reply), FIREWALL_SUCCESS);
+    int32_t ret = -1;
+    ASSERT_TRUE(reply.ReadInt32(ret));
+    EXPECT_EQ(ret, FIREWALL_SUCCESS);
+    EXPECT_EQ(reply.ReadFileDescriptor(), -1);
+}
+
+/**
+ * @tc.name: OnGetTproxyFd003
+ * @tc.desc: Service failure code is written back and the command still succeeds.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceStubTest, OnGetTproxyFd003, TestSize.Level1)
+{
+    MockNetFirewallServiceStub::tproxyRet_ = -1;
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteString("redirector_test_123"));
+
+    EXPECT_EQ(instance_->OnGetTproxyFd(data, reply), -1);
+    int32_t ret = 0;
+    ASSERT_TRUE(reply.ReadInt32(ret));
+    EXPECT_EQ(ret, -1);
+}
+
+/**
+ * @tc.name: OnGetTproxyFd004
+ * @tc.desc: Valid fd is transferred to the caller in the reply.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceStubTest, OnGetTproxyFd004, TestSize.Level1)
+{
+    MockNetFirewallServiceStub::tproxyFd_ = open("/dev/null", O_RDONLY);
+    ASSERT_GE(MockNetFirewallServiceStub::tproxyFd_, 0);
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteString("redirector_test_123"));
+
+    EXPECT_EQ(instance_->OnGetTproxyFd(data, reply), FIREWALL_SUCCESS);
+    int32_t ret = -1;
+    ASSERT_TRUE(reply.ReadInt32(ret));
+    EXPECT_EQ(ret, FIREWALL_SUCCESS);
+    receivedFd_ = reply.ReadFileDescriptor();
+    EXPECT_GE(receivedFd_, 0);
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

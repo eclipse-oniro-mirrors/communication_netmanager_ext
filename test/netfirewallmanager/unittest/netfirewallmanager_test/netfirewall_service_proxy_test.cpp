@@ -13,8 +13,10 @@
  * limitations under the License.
  */
 
-#include <gtest/gtest.h>
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <gtest/gtest.h>
+#include <unistd.h>
 
 #include "gtest/gtest-message.h"
 #include "gtest/gtest-test-part.h"
@@ -239,6 +241,9 @@ public:
             case static_cast<uint32_t>(INetFirewallService::DESTROY_PACKET_CONTROLLER):
             case static_cast<uint32_t>(INetFirewallService::SEND_VERDICT):
                 break;
+            case static_cast<uint32_t>(INetFirewallService::GET_TPROXY_FD):
+                WriteTproxyFdReply(reply);
+                break;
             default:
                 reply.WriteInt32(1);
                 break;
@@ -292,7 +297,22 @@ public:
         eCode = errorCode;
     }
 
+    int32_t tproxyRet_ = FIREWALL_SUCCESS;
+    int32_t tproxyFd_ = -1;
+    bool tproxyEmptyReply_ = false;
+
 private:
+    void WriteTproxyFdReply(MessageParcel &reply)
+    {
+        if (tproxyEmptyReply_) {
+            return;
+        }
+        reply.WriteInt32(tproxyRet_);
+        if (tproxyRet_ == FIREWALL_SUCCESS && tproxyFd_ >= 0) {
+            reply.WriteFileDescriptor(tproxyFd_);
+        }
+    }
+
     int eCode = FIREWALL_SUCCESS;
 };
 
@@ -539,6 +559,79 @@ HWTEST_F(NetFirewallServiceProxyTest, SendVerdict001, TestSize.Level1)
     uint32_t mark = 0;
     auto ret = instance_->SendVerdict(queueNum, packetId, verdict, mark);
     EXPECT_EQ(ret, FIREWALL_SUCCESS);
+}
+
+/**
+ * @tc.name: GetTproxyFd001
+ * @tc.desc: Successful GetTproxyFd returns the duplicated fd from the reply.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceProxyTest, GetTproxyFd001, TestSize.Level1)
+{
+    remoteObj_->tproxyRet_ = FIREWALL_SUCCESS;
+    remoteObj_->tproxyFd_ = open("/dev/null", O_RDONLY);
+    remoteObj_->tproxyEmptyReply_ = false;
+    ASSERT_GE(remoteObj_->tproxyFd_, 0);
+
+    int32_t fd = -1;
+    EXPECT_EQ(instance_->GetTproxyFd("redirector_test_123", USER_ID, fd), FIREWALL_SUCCESS);
+    EXPECT_GE(fd, 0);
+    if (fd >= 0 && fd != remoteObj_->tproxyFd_) {
+        close(fd);
+    }
+    close(remoteObj_->tproxyFd_);
+    remoteObj_->tproxyFd_ = -1;
+}
+
+/**
+ * @tc.name: GetTproxyFd002
+ * @tc.desc: Service failure code is returned unchanged and fd stays untouched.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceProxyTest, GetTproxyFd002, TestSize.Level1)
+{
+    remoteObj_->tproxyRet_ = -1;
+    remoteObj_->tproxyFd_ = -1;
+    remoteObj_->tproxyEmptyReply_ = false;
+
+    int32_t fd = -1;
+    EXPECT_EQ(instance_->GetTproxyFd("redirector_test_123", USER_ID, fd), -1);
+    EXPECT_EQ(fd, -1);
+    remoteObj_->tproxyRet_ = FIREWALL_SUCCESS;
+}
+
+/**
+ * @tc.name: GetTproxyFd003
+ * @tc.desc: Missing fd in reply is reported as a read-data failure.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceProxyTest, GetTproxyFd003, TestSize.Level1)
+{
+    remoteObj_->tproxyRet_ = FIREWALL_SUCCESS;
+    remoteObj_->tproxyFd_ = -1;
+    remoteObj_->tproxyEmptyReply_ = false;
+
+    int32_t fd = -1;
+    EXPECT_EQ(instance_->GetTproxyFd("redirector_test_123", USER_ID, fd),
+        NETMANAGER_EXT_ERR_READ_DATA_FAIL);
+}
+
+/**
+ * @tc.name: GetTproxyFd004
+ * @tc.desc: Empty reply and IPC error are reported to the caller.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceProxyTest, GetTproxyFd004, TestSize.Level1)
+{
+    remoteObj_->tproxyEmptyReply_ = true;
+    int32_t fd = -1;
+    EXPECT_EQ(instance_->GetTproxyFd("redirector_test_123", USER_ID, fd),
+        NETMANAGER_EXT_ERR_READ_DATA_FAIL);
+    remoteObj_->tproxyEmptyReply_ = false;
+
+    remoteObj_->SetErrorCode(-1);
+    EXPECT_EQ(instance_->GetTproxyFd("redirector_test_123", USER_ID, fd), -1);
+    remoteObj_->SetErrorCode(FIREWALL_SUCCESS);
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

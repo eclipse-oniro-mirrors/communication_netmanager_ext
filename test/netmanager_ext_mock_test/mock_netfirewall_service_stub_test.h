@@ -16,6 +16,9 @@
 #ifndef MOCK_NETWORKVPN_SERVICE_STUB_TEST_H
 #define MOCK_NETWORKVPN_SERVICE_STUB_TEST_H
 
+#include <unistd.h>
+
+#include "../../interfaces/kits/c/net_trafficfilter/net_trafficfilter_type.h"
 #include "i_netfirewall_service.h"
 #include "netfirewall_stub.h"
 
@@ -151,6 +154,23 @@ public:
     {
         return 0;
     }
+
+    int32_t GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd) override
+    {
+        /* 与真实实现一致：交付 dup 副本，原件仍归 mock 所有，由 fixture TearDown 关闭 */
+        fd = -1;
+        if (tproxyFd_ >= 0) {
+            int32_t dupedFd = dup(tproxyFd_);
+            if (dupedFd < 0) {
+                return OH_TRAFFICFILTER_ERROR_TPROXY_ERROR;
+            }
+            fd = dupedFd;
+        }
+        return tproxyRet_;
+    }
+
+    static inline int32_t tproxyRet_ = 0;
+    static inline int32_t tproxyFd_ = -1;
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

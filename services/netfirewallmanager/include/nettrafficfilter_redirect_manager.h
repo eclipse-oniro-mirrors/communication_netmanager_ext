@@ -24,6 +24,7 @@
 #include <string>
 #include <map>
 #include <vector>
+#include "ffrt.h"
 #include "netfirewall_common.h"
 #include "nettrafficfilter_redirector_context.h"
 #include "nettrafficfilter_tproxy_resource_allocator.h"
@@ -34,7 +35,7 @@
 namespace OHOS {
 namespace NetManagerStandard {
 
-class NetTrafficFilterRedirectManager {
+class NetTrafficFilterRedirectManager : public std::enable_shared_from_this<NetTrafficFilterRedirectManager> {
 public:
     static NetTrafficFilterRedirectManager& GetInstance();
     ~NetTrafficFilterRedirectManager();
@@ -73,17 +74,17 @@ private:
 
     class TrafficFilterHapObserver : public AppExecFwk::ApplicationStateObserverStub {
     public:
-        explicit TrafficFilterHapObserver(NetTrafficFilterRedirectManager& manager,
+        explicit TrafficFilterHapObserver(std::weak_ptr<NetTrafficFilterRedirectManager> manager,
                                           const std::string& bundleName,
                                           int32_t uid)
-            : redirectManager_(manager), bundleName_(bundleName), uid_(uid) {}
+            : redirectManager_(std::move(manager)), bundleName_(bundleName), uid_(uid) {}
         virtual ~TrafficFilterHapObserver() = default;
         void OnProcessDied(const AppExecFwk::ProcessData& processData) override;
         void OnProcessStateChanged(const AppExecFwk::ProcessData& processData) override {}
         void OnProcessCreated(const AppExecFwk::ProcessData& processData) override {}
         void OnExtensionStateChanged(const AppExecFwk::AbilityStateData& abilityStateData) override {}
     private:
-        NetTrafficFilterRedirectManager& redirectManager_;
+        std::weak_ptr<NetTrafficFilterRedirectManager> redirectManager_;
         std::string bundleName_;
         int32_t uid_;
     };
@@ -121,17 +122,35 @@ private:
         const std::string& chainName, const std::vector<TrafficFilterRedirectRule>& oldRules,
         const std::set<TrafficFilterHookPoint>& affectedHookPoints);
 
+    /* SA 8300 惰性残留清理与 SA 1158 代次恢复 */
+    int32_t EnsureSa8300TproxyRecovery();
+    int32_t RecoverTproxyResourceLocked(const std::string& redirectorId,
+        const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector);
+    int32_t OpenTproxySocketForRecovery(const TproxyResource& oldRes, uint64_t generation,
+        int32_t& newId, int32_t& newFd);
+    void RollbackNewTproxySocket(uint64_t generation, int32_t& newId, int32_t& newFd);
+    void CloseLocalTproxyFd(TproxyResource& ctxRes);
+    int32_t RebuildTproxyDataPlaneLocked(const std::string& redirectorId,
+        const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+        const TproxyResource& res);
+    void CleanupTproxyDataPlane(const std::string& chainBase, const TproxyResource& res);
+
     /* TPROXY 资源保障（EnsureTproxyResource 拆分） */
     bool FindRedirectorById(const std::string& redirectorId,
         std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector);
-    void RollbackTproxyAllocation(const TproxyResourceRes& allocated, uint8_t resourceFamily,
-        int32_t tproxyId, int32_t tproxyFd, bool cleanupPolicy);
+    int32_t PrepareExistingTproxyResourceLocked(const std::string& redirectorId,
+        const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+        uint8_t resourceFamily, const TrafficFilterRedirectRule& rule, bool& handled);
+    int32_t CreateTproxyResourceLocked(const std::string& redirectorId,
+        const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+        uint8_t resourceFamily, const TrafficFilterRedirectRule& rule);
+    void RollbackTproxyAllocation(const TproxyResourceRes& allocated, bool cleanupPolicy);
     int32_t CommitTproxyResource(const std::string& redirectorId,
         const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
-        const TproxyResourceRes& allocated, uint8_t resourceFamily,
-        int32_t tproxyId, int32_t tproxyFd);
+        const TproxyResourceRes& allocated);
 
     /* AddRedirectRule 拆分 */
+    uint32_t CalcUdpJumpPosition(const std::string& redirectorId, uint32_t priority) const;
     int32_t EnsureUdpTproxyBeforeAdd(const std::string& redirectorId,
         const TrafficFilterRedirectRule& rule, TrafficFilterIPFamily& udpFamily);
     int32_t ApplyUdpRuleAfterPrepare(std::unique_lock<std::mutex>& lock,
@@ -146,6 +165,21 @@ private:
         const std::string& chainName, const std::vector<TrafficFilterRedirectRule>& oldRules,
         TrafficFilterHookPoint newHookPoint, const std::set<TrafficFilterHookPoint>& affectedHookPoints);
     void HandleGlobalDisabledAfterAdd(const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector);
+    struct RedirectRuleAddContext {
+        std::string chainName;
+        std::vector<TrafficFilterRedirectRule> oldRules;
+        std::set<TrafficFilterHookPoint> affectedHookPoints;
+        TrafficFilterHookPoint newHookPoint = TrafficFilterHookPoint::HOOK_INPUT;
+        bool hasUdpRule = false;
+        TrafficFilterIPFamily udpFamily = TrafficFilterIPFamily::IP_FAMILY_UNSPEC;
+    };
+    int32_t PrepareRedirectRuleAdd(const std::string& redirectorId,
+        const TrafficFilterRedirectRule& rule,
+        std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector, RedirectRuleAddContext& ctx);
+    int32_t DispatchRedirectRuleAfterAdd(std::unique_lock<std::mutex>& lock,
+        const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+        const std::string& redirectorId, const TrafficFilterRedirectRule& rule,
+        const RedirectRuleAddContext& ctx);
 
     /* 跳转规则删除与暂停标记（Clear/Pause/Resume 共用） */
     void RemoveJumpRulesForChain(const std::string& chainName,
@@ -189,6 +223,8 @@ private:
     std::map<int32_t, sptr<TrafficFilterHapObserver>> uidToObserverMap_;
     mutable std::mutex observerMutex_;
     std::atomic<bool> isGloballyEnabled_{true};
+    ffrt::mutex recoveryMutex_;
+    bool recoveryPending_ = true; // 仅由首次 Create/Add 触发；失败后保持 true 等待应用重试
 };
 
 } // namespace NetManagerStandard

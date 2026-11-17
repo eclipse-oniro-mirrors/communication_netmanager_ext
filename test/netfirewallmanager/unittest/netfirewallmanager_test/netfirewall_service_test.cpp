@@ -2083,5 +2083,18 @@ HWTEST_F(NetFirewallServiceTest, SendVerdict002, TestSize.Level1)
     int32_t ret = instance_->SendVerdict(queueNum, packetId, verdict, mark);
     EXPECT_NE(ret, FIREWALL_SUCCESS);
 }
+
+/**
+ * @tc.name: GetTproxyFd001
+ * @tc.desc: Unknown redirector is reported as a failure and fd stays untouched.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceTest, GetTproxyFd001, TestSize.Level1)
+{
+    int32_t fd = -1;
+    int32_t ret = instance_->GetTproxyFd("not_exist_redirector", 100, fd);
+    EXPECT_EQ(ret, TRAFFICFILTER_ERROR_NOT_FOUND);
+    EXPECT_EQ(fd, -1);
+}
 } // namespace NetManagerStandard
 } // namespace OHOS

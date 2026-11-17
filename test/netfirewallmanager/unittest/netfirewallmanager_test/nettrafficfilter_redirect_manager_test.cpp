@@ -103,7 +103,10 @@ void NetTrafficFilterRedirectManagerTest::TearDownTestCase()
     instance_ = nullptr;
 }
 
-void NetTrafficFilterRedirectManagerTest::SetUp() {}
+void NetTrafficFilterRedirectManagerTest::SetUp()
+{
+    instance_->recoveryPending_ = false;
+}
 
 void NetTrafficFilterRedirectManagerTest::TearDown() {}
 
@@ -201,6 +204,29 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, AddRedirectRule002, TestSize.Level
     instance_->DestroyRedirector(redirectorId);
 }
 
+HWTEST_F(NetTrafficFilterRedirectManagerTest, AddRedirectRuleDuplicate001, TestSize.Level1)
+{
+    std::string bundleName = "com.example.test";
+    uint32_t groupId = TEST_GROUP_ID;
+    uint32_t priority = TEST_PRIORITY;
+    std::string redirectorId;
+
+    int32_t createRet = instance_->CreateRedirector(bundleName, groupId, priority, redirectorId);
+    ASSERT_EQ(createRet, TRAFFICFILTER_OK);
+
+    TrafficFilterRedirectRule rule = CreateTestRule();
+    NetTrafficFilterRedirectManager::RedirectRuleAddContext ctx;
+    std::shared_ptr<NetTrafficFilterRedirectorContext> redirector;
+    std::unique_lock<std::mutex> lock(instance_->mutex_);
+    int32_t firstRet = instance_->PrepareRedirectRuleAdd(redirectorId, rule, redirector, ctx);
+    EXPECT_EQ(firstRet, TRAFFICFILTER_OK);
+    int32_t secondRet = instance_->PrepareRedirectRuleAdd(redirectorId, rule, redirector, ctx);
+    EXPECT_EQ(secondRet, TRAFFICFILTER_ERROR_INVALID_PARAM);
+    lock.unlock();
+
+    instance_->DestroyRedirector(redirectorId);
+}
+
 HWTEST_F(NetTrafficFilterRedirectManagerTest, AddRedirectRule003, TestSize.Level1)
 {
     std::string bundleName = "com.example.test";
@@ -234,10 +260,7 @@ HWTEST_F(NetTrafficFilterRedirectManagerTest, AddRedirectRule004, TestSize.Level
     rule.proxyPort_ = 0; // UDP 走 TPROXY，proxyPort 不必填
 
     int32_t addRet = instance_->AddRedirectRule(redirectorId, &rule);
-    EXPECT_TRUE(addRet == TRAFFICFILTER_OK || addRet == OH_TRAFFICFILTER_ERROR_TPROXY_SOCKET_FAIL ||
-        addRet == OH_TRAFFICFILTER_ERROR_MARK_ALLOC_FAIL ||
-        addRet == OH_TRAFFICFILTER_ERROR_IP_COMMAND_FAIL ||
-        addRet == OH_TRAFFICFILTER_ERROR_CHAIN_ATOMIC_FAIL);
+    EXPECT_TRUE(addRet == TRAFFICFILTER_OK || addRet == OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
 
     // Cleanup
     instance_->DestroyRedirector(redirectorId);

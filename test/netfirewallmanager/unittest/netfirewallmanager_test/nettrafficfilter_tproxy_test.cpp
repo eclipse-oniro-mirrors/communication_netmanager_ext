@@ -56,6 +56,7 @@
 #include "nettrafficfilter_iptables_command_builder.h"
 #include "nettrafficfilter_redirect_manager.h"
 #include "nettrafficfilter_tproxy_resource_allocator.h"
+#include "netsys_controller.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -103,6 +104,8 @@ TrafficFilterRedirectRule CreateUdpTestRule(uint32_t priority = TEST_PRIORITY, b
     rule.dstPort_.type_ = static_cast<int32_t>(TrafficFilterPortMatchType::PORT_MATCH_ANY);
     rule.uidStart_ = UINT32_MAX;
     rule.uidEnd_ = UINT32_MAX;
+    // UDP 规则必须显式声明族（全 ANY 时由 proxyIp_.family_ 承载），否则 Add 会被拒绝。
+    rule.proxyIp_.family_ = static_cast<int32_t>(TrafficFilterIPFamily::IP_FAMILY_V4);
     return rule;
 }
 
@@ -553,13 +556,32 @@ public:
         instance_ = nullptr;
     }
 
-    void SetUp() {}
+    void SetUp()
+    {
+        instance_->recoveryPending_ = false;
+    }
     void TearDown() {}
 
     static NetTrafficFilterRedirectManager *instance_;
 };
 
 NetTrafficFilterRedirectManager *NetTrafficFilterTproxyManagerTest::instance_ = nullptr;
+
+HWTEST_F(NetTrafficFilterTproxyManagerTest, Sa8300Recovery001, TestSize.Level1)
+{
+    instance_->recoveryPending_ = false;
+    EXPECT_EQ(instance_->EnsureSa8300TproxyRecovery(), TRAFFICFILTER_OK);
+
+    instance_->recoveryPending_ = true;
+    int32_t ret = instance_->EnsureSa8300TproxyRecovery();
+    if (ret == TRAFFICFILTER_OK) {
+        EXPECT_FALSE(instance_->recoveryPending_);
+    } else {
+        EXPECT_EQ(ret, OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
+        EXPECT_TRUE(instance_->recoveryPending_);
+    }
+    instance_->recoveryPending_ = false;
+}
 
 /* ---------- 用例组⑤：UDP 校验链（设计：UDP 放行、TCP 路径不变） ---------- */
 
@@ -729,6 +751,7 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, EnsureTproxyResource002, TestSize.Le
     res.tproxyMark = TEST_MARK;
     res.tableId = TEST_TABLE_ID;
     res.proxyPort = TEST_TPROXY_PORT;
+    res.backendGeneration = NetsysController::GetInstance().GetTproxyBackendGeneration();
     TrafficFilterRedirectRule rule = CreateUdpTestRule();
     EXPECT_EQ(instance_->EnsureTproxyResource(redirectorId, TrafficFilterIPFamily::IP_FAMILY_V4, rule),
         TRAFFICFILTER_OK);
@@ -742,16 +765,14 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, EnsureTproxyResource002, TestSize.Le
 HWTEST_F(NetTrafficFilterTproxyManagerTest, EnsureTproxyResource003, TestSize.Level1)
 {
     // 全链路：依赖设备 netsys 服务；本环境无 netsys 时走 TproxySocketOpen 失败路径。
-    // 断言容忍 OK / MARK_ALLOC_FAIL / TPROXY_SOCKET_FAIL / IP_COMMAND_FAIL（本仓既有风格）。
+    // 断言容忍 OK / TPROXY_ERROR（本仓既有风格）。
     std::string redirectorId;
     ASSERT_EQ(instance_->CreateRedirector(TEST_BUNDLE, TEST_GROUP_ID, TEST_PRIORITY, redirectorId),
         TRAFFICFILTER_OK);
     TrafficFilterRedirectRule rule = CreateUdpTestRule();
     int32_t ret = instance_->EnsureTproxyResource(redirectorId, TrafficFilterIPFamily::IP_FAMILY_V4,
         rule);
-    EXPECT_TRUE(ret == TRAFFICFILTER_OK || ret == OH_TRAFFICFILTER_ERROR_MARK_ALLOC_FAIL ||
-        ret == OH_TRAFFICFILTER_ERROR_TPROXY_SOCKET_FAIL ||
-        ret == OH_TRAFFICFILTER_ERROR_IP_COMMAND_FAIL);
+    EXPECT_TRUE(ret == TRAFFICFILTER_OK || ret == OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
     // 无论成败，资源已回滚：释放后无残留
     instance_->ReleaseTproxyResource(redirectorId);
     TproxyResourceRes probe;
@@ -764,7 +785,7 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, EnsureTproxyResource003, TestSize.Le
 
 HWTEST_F(NetTrafficFilterTproxyManagerTest, EnsureTproxyResource004, TestSize.Level1)
 {
-    // mark 位图耗尽 → Acquire 失败 → MARK_ALLOC_FAIL（无需 IPC，确定路径）
+    // mark 位图耗尽 → Acquire 失败 → TPROXY_ERROR（无需 IPC，确定路径）
     auto &alloc = TproxyResourceAllocator::GetInstance();
     uint32_t snapshot[BITMAP_WORDS];
     ASSERT_EQ(memcpy_s(snapshot, sizeof(snapshot), alloc.markBitmap_,
@@ -779,7 +800,7 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, EnsureTproxyResource004, TestSize.Le
     ASSERT_NE(redirector, nullptr);
     TrafficFilterRedirectRule rule = CreateUdpTestRule();
     EXPECT_EQ(instance_->EnsureTproxyResource(redirectorId, TrafficFilterIPFamily::IP_FAMILY_V4, rule),
-        OH_TRAFFICFILTER_ERROR_MARK_ALLOC_FAIL);
+        OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
     EXPECT_FALSE(redirector->GetTproxyResource().valid);
     instance_->DestroyRedirector(redirectorId);
     ASSERT_EQ(memcpy_s(alloc.markBitmap_, sizeof(alloc.markBitmap_), snapshot,
@@ -817,7 +838,7 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, GetTproxyFd002, TestSize.Level1)
 
 HWTEST_F(NetTrafficFilterTproxyManagerTest, GetTproxyFd003, TestSize.Level1)
 {
-    // 资源未就绪（未加 UDP 规则）：TPROXY_NOT_READY
+    // 资源未就绪（未加 UDP 规则）：TPROXY_ERROR
     std::string redirectorId;
     ASSERT_EQ(instance_->CreateRedirector(TEST_BUNDLE, TEST_GROUP_ID, TEST_PRIORITY, redirectorId),
         TRAFFICFILTER_OK);
@@ -826,7 +847,7 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, GetTproxyFd003, TestSize.Level1)
     redirector->SetCallingInfo(TEST_UID, TEST_PID);
     int32_t outFd = -1;
     EXPECT_EQ(instance_->GetTproxyFd(redirectorId, TEST_UID, outFd),
-        OH_TRAFFICFILTER_ERROR_TPROXY_NOT_READY);
+        OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
     instance_->DestroyRedirector(redirectorId);
 }
 
@@ -843,6 +864,7 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, GetTproxyFd004, TestSize.Level1)
     res.valid = true;
     res.tproxyFd = socket(AF_INET, SOCK_DGRAM, 0);
     ASSERT_GE(res.tproxyFd, 0);
+    res.backendGeneration = NetsysController::GetInstance().GetTproxyBackendGeneration();
     int32_t outFd = -1;
     EXPECT_EQ(instance_->GetTproxyFd(redirectorId, TEST_UID, outFd), TRAFFICFILTER_OK);
     EXPECT_GT(outFd, 0);
@@ -852,6 +874,72 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, GetTproxyFd004, TestSize.Level1)
     res.tproxyFd = -1;
     res.valid = false;
     instance_->DestroyRedirector(redirectorId);
+}
+
+/* 构造一个“旧代次”资源，用于注入 SA 1158 恢复失败场景。 */
+static std::shared_ptr<NetTrafficFilterRedirectorContext> SetupStaleTproxyRedirector(
+    NetTrafficFilterRedirectManager *manager, const std::string &redirectorId)
+{
+    auto redirector = std::make_shared<NetTrafficFilterRedirectorContext>(
+        redirectorId, TEST_BUNDLE, TEST_GROUP_ID, TEST_PRIORITY);
+    redirector->SetCallingInfo(TEST_UID, TEST_PID);
+    auto &res = redirector->GetTproxyResource();
+    res.valid = true;
+    res.tproxyId = TEST_TPROXY_ID;
+    res.tproxyFd = socket(AF_INET, SOCK_DGRAM, 0);
+    res.family = AF_INET;
+    res.tproxyMark = TEST_MARK;
+    res.tableId = TEST_TABLE_ID;
+    res.proxyPort = 0;
+    res.backendGeneration = NetsysController::GetInstance().GetTproxyBackendGeneration() + 1;
+    std::lock_guard<std::mutex> lock(manager->mutex_);
+    manager->redirectors_[redirectorId] = redirector;
+    return redirector;
+}
+
+static void TeardownStaleTproxyRedirector(NetTrafficFilterRedirectManager *manager,
+    const std::string &redirectorId,
+    const std::shared_ptr<NetTrafficFilterRedirectorContext> &redirector)
+{
+    auto &res = redirector->GetTproxyResource();
+    if (res.tproxyFd >= 0) {
+        close(res.tproxyFd);
+        res.tproxyFd = -1;
+    }
+    std::lock_guard<std::mutex> lock(manager->mutex_);
+    manager->redirectors_.erase(redirectorId);
+}
+
+HWTEST_F(NetTrafficFilterTproxyManagerTest, Sa1158RecoveryGetFdFail001, TestSize.Level1)
+{
+    if (NetsysController::GetInstance().GetTproxyBackendGeneration() != 0) {
+        GTEST_SKIP() << "requires netsys service unavailable environment";
+    }
+    const std::string redirectorId = "sa1158-getfd-fail-ut";
+    auto redirector = SetupStaleTproxyRedirector(instance_, redirectorId);
+
+    int32_t outFd = -1;
+    EXPECT_EQ(instance_->GetTproxyFd(redirectorId, TEST_UID, outFd),
+        OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
+    EXPECT_EQ(outFd, -1);
+    EXPECT_TRUE(redirector->GetTproxyResource().recoveryNeeded);
+
+    TeardownStaleTproxyRedirector(instance_, redirectorId, redirector);
+}
+
+HWTEST_F(NetTrafficFilterTproxyManagerTest, Sa1158RecoveryAddRuleFail001, TestSize.Level1)
+{
+    if (NetsysController::GetInstance().GetTproxyBackendGeneration() != 0) {
+        GTEST_SKIP() << "requires netsys service unavailable environment";
+    }
+    const std::string redirectorId = "sa1158-addrule-fail-ut";
+    auto redirector = SetupStaleTproxyRedirector(instance_, redirectorId);
+
+    TrafficFilterRedirectRule rule = CreateUdpTestRule();
+    EXPECT_EQ(instance_->AddRedirectRule(redirectorId, &rule), OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
+    EXPECT_FALSE(redirector->HasRules());
+
+    TeardownStaleTproxyRedirector(instance_, redirectorId, redirector);
 }
 
 HWTEST_F(NetTrafficFilterTproxyManagerTest, ReleaseTproxyResource001, TestSize.Level1)
@@ -894,6 +982,10 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, ReleaseTproxyResource003, TestSize.L
     res.tableId = allocated.tableId;
     EXPECT_EQ(instance_->ReleaseTproxyResource(redirectorId), TRAFFICFILTER_OK);
     EXPECT_FALSE(redirector->GetTproxyResource().valid);   // 内存态复位
+    EXPECT_EQ(redirector->GetTproxyResource().tproxyId, -1);
+    EXPECT_EQ(redirector->GetTproxyResource().tproxyFd, -1);
+    EXPECT_EQ(redirector->GetTproxyResource().backendGeneration, 0u);
+    EXPECT_FALSE(redirector->GetTproxyResource().recoveryNeeded);
     EXPECT_TRUE(fcntl(fd, F_GETFD) < 0 && errno == EBADF); // 缓存 fd 已 close
     TproxyResourceRes probe;
     ASSERT_TRUE(alloc.Acquire(probe, AF_INET));            // 位图已回收（复用首档位）
@@ -908,7 +1000,7 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, AppendRulesAtomic001, TestSize.Level
     // 空命令：ExecuteIptablesCommand 直接失败，回滚栈为空
     std::vector<std::string> cmds = {""};
     EXPECT_EQ(instance_->AppendRulesAtomic(cmds, TrafficFilterIPFamily::IP_FAMILY_V4),
-        OH_TRAFFICFILTER_ERROR_CHAIN_ATOMIC_FAIL);
+        OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
 }
 
 HWTEST_F(NetTrafficFilterTproxyManagerTest, AppendRulesAtomic002, TestSize.Level1)
@@ -921,16 +1013,16 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, AppendRulesAtomic002, TestSize.Level
         "-t mangle -A TR_UT_NONEXIST_CHAIN -p udp -j ACCEPT",
     };
     EXPECT_EQ(instance_->AppendRulesAtomic(cmds, TrafficFilterIPFamily::IP_FAMILY_V4),
-        OH_TRAFFICFILTER_ERROR_CHAIN_ATOMIC_FAIL);
+        OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
 }
 
 HWTEST_F(NetTrafficFilterTproxyManagerTest, PolicyRouting001, TestSize.Level1)
 {
     // 策略路由两件套：v4/v6 命令拼装 + 失败回滚；返回值依赖环境（设备 OK / 无 netsys FAIL）
     int32_t retV4 = instance_->SetPolicyRouting(TEST_MARK, TEST_TABLE_ID, AF_INET);
-    EXPECT_TRUE(retV4 == TRAFFICFILTER_OK || retV4 == OH_TRAFFICFILTER_ERROR_IP_COMMAND_FAIL);
+    EXPECT_TRUE(retV4 == TRAFFICFILTER_OK || retV4 == OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
     int32_t retV6 = instance_->SetPolicyRouting(TEST_MARK, TEST_TABLE_ID, AF_INET6);
-    EXPECT_TRUE(retV6 == TRAFFICFILTER_OK || retV6 == OH_TRAFFICFILTER_ERROR_IP_COMMAND_FAIL);
+    EXPECT_TRUE(retV6 == TRAFFICFILTER_OK || retV6 == OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
     // 清理与配置对称（幂等：重复清理仍只报告失败/成功，不崩溃）
     (void)instance_->CleanupPolicyRouting(TEST_MARK, TEST_TABLE_ID, AF_INET);
     (void)instance_->CleanupPolicyRouting(TEST_MARK, TEST_TABLE_ID, AF_INET6);
@@ -952,7 +1044,7 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, PauseResume001, TestSize.Level1)
     EXPECT_FALSE(redirector->IsPaused());
     EXPECT_EQ(instance_->PauseAllRedirectors(), TRAFFICFILTER_OK);
     EXPECT_TRUE(redirector->IsPaused());
-    EXPECT_FALSE(redirector->HasRules() == false);  // 规则未被 Pause 清除
+    EXPECT_TRUE(redirector->HasRules());  // 规则未被 Pause 清除
     // 无 UDP 资源时恢复走内存标记；nat 接应重建失败仅影响返回值（已知项）
     int32_t resumeRet = instance_->ResumeAllRedirectors();
     EXPECT_TRUE(resumeRet == TRAFFICFILTER_OK || resumeRet == -1);
@@ -994,10 +1086,7 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, LifecycleFull001, TestSize.Level1)
     ASSERT_FALSE(redirectorId.empty());
     TrafficFilterRedirectRule rule = CreateUdpTestRule();
     int32_t addRet = instance_->AddRedirectRule(redirectorId, &rule);
-    EXPECT_TRUE(addRet == TRAFFICFILTER_OK || addRet == OH_TRAFFICFILTER_ERROR_TPROXY_SOCKET_FAIL ||
-        addRet == OH_TRAFFICFILTER_ERROR_MARK_ALLOC_FAIL ||
-        addRet == OH_TRAFFICFILTER_ERROR_IP_COMMAND_FAIL ||
-        addRet == OH_TRAFFICFILTER_ERROR_CHAIN_ATOMIC_FAIL);
+    EXPECT_TRUE(addRet == TRAFFICFILTER_OK || addRet == OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
     EXPECT_EQ(instance_->PauseAllRedirectors(), TRAFFICFILTER_OK);
     int32_t resumeRet = instance_->ResumeAllRedirectors();
     EXPECT_TRUE(resumeRet == TRAFFICFILTER_OK || resumeRet == -1);
@@ -1009,6 +1098,17 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, LifecycleFull001, TestSize.Level1)
     EXPECT_EQ(probe.mark, TEST_MARK);
     EXPECT_EQ(probe.tableId, TEST_TABLE_ID);
     TproxyResourceAllocator::GetInstance().Release(probe);
+}
+
+HWTEST_F(NetTrafficFilterTproxyManagerTest, UdpFamilyUnspecRejected001, TestSize.Level1)
+{
+    // 全 ANY 且未声明族的 UDP 规则必须显式拒绝，避免静默按 IPv4 只拦一半。
+    TrafficFilterRedirectRule rule = CreateUdpTestRule();
+    rule.proxyIp_.family_ = 0;
+    TrafficFilterIPFamily udpFamily = TrafficFilterIPFamily::IP_FAMILY_UNSPEC;
+    EXPECT_EQ(instance_->EnsureUdpTproxyBeforeAdd("test_redirector", rule, udpFamily),
+        TRAFFICFILTER_ERROR_INVALID_PARAM);
+    EXPECT_EQ(udpFamily, TrafficFilterIPFamily::IP_FAMILY_UNSPEC);
 }
 
 HWTEST_F(NetTrafficFilterTproxyManagerTest, LifecycleTcp002, TestSize.Level1)
@@ -1023,7 +1123,7 @@ HWTEST_F(NetTrafficFilterTproxyManagerTest, LifecycleTcp002, TestSize.Level1)
     inet_pton(AF_INET, "127.0.0.1", rule.proxyIp_.addr_);
     rule.proxyPort_ = TEST_TPROXY_PORT;
     int32_t addRet = instance_->AddRedirectRule(redirectorId, &rule);
-    EXPECT_TRUE(addRet == TRAFFICFILTER_OK || addRet == OH_TRAFFICFILTER_ERROR_CHAIN_ATOMIC_FAIL ||
+    EXPECT_TRUE(addRet == TRAFFICFILTER_OK || addRet == OH_TRAFFICFILTER_ERROR_TPROXY_ERROR ||
         addRet == -1);
     auto redirector = instance_->redirectors_[redirectorId];
     ASSERT_NE(redirector, nullptr);
