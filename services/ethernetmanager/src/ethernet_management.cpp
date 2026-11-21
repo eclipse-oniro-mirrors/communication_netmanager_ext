@@ -116,7 +116,13 @@ int32_t EthernetManagement::DevInterfaceStateCallback::OnInterfaceAdded(const st
             return 0;
         }
 #endif
-        if (NetsysController::GetInstance().SetInterfaceUp(iface) != ERR_NONE) {
+        // adminDown 标记由回调链 netconn 侧 OnInterfaceAdded 清除（同一 Added 事件在
+        // NetsysNativeClient 单线程串行分发，netconn 先于本侧；依赖 SA1151 先于 1157 启动）。
+        // 此处仍见标记即视为禁用态，skip。
+        int32_t ret = NetsysController::GetInstance().SetInterfaceUp(iface);
+        if (ret == NETMANAGER_ERR_INTERFACE_ADMIN_DOWN) {
+            NETMGR_EXT_LOG_I("Iface[%{public}s] is admin down, skip set up", iface.c_str());
+        } else if (ret != ERR_NONE) {
             NETMGR_EXT_LOG_E("Iface[%{public}s] added set up fail!", iface.c_str());
         }
     }
@@ -758,7 +764,14 @@ void EthernetManagement::StartSetDevUpThd()
         EthEapAutoAuthController::GetInstance().OnLinkDown(devName);
 #endif
         while (true) {
-            if (NetsysController::GetInstance().SetInterfaceUp(devName) != ERR_NONE) {
+            // adminDown 标记清除依赖回调链 netconn 侧（串行分发先于本侧，SA1151 先于 1157 启动）；
+            // 此处仍见标记即视为禁用态，停止重试。
+            int32_t ret = NetsysController::GetInstance().SetInterfaceUp(devName);
+            if (ret == NETMANAGER_ERR_INTERFACE_ADMIN_DOWN) {
+                NETMGR_EXT_LOG_I("Iface[%{public}s] is admin down, stop retry set up", devName.c_str());
+                break;
+            }
+            if (ret != ERR_NONE) {
                 sleep(SLEEP_TIME_S);
                 continue;
             }
@@ -1145,10 +1158,21 @@ bool EthernetManagement::IsEthernetEnabled()
 void EthernetManagement::EnableAllInterfaces()
 {
     NETMGR_EXT_LOG_I("EnableAllInterfaces start");
-    std::shared_lock<std::shared_mutex> lock(mutex_);
-    for (auto &[devName, devState] : devs_) {
-        (void)devState;
-        if (NetsysController::GetInstance().SetInterfaceUp(devName) != ERR_NONE) {
+    std::vector<std::string> devNames;
+    {
+        std::shared_lock<std::shared_mutex> lock(mutex_);
+        for (auto &[devName, devState] : devs_) {
+            (void)devState;
+            devNames.push_back(devName);
+        }
+    }
+    for (const auto &devName : devNames) {
+        // adminDown 标记清除依赖回调链 netconn 侧（串行分发先于本侧，SA1151 先于 1157 启动）；
+        // 此处仍见标记即视为禁用态，skip。
+        int32_t ret = NetsysController::GetInstance().SetInterfaceUp(devName);
+        if (ret == NETMANAGER_ERR_INTERFACE_ADMIN_DOWN) {
+            NETMGR_EXT_LOG_I("Iface[%{public}s] is admin down, skip set up", devName.c_str());
+        } else if (ret != ERR_NONE) {
             NETMGR_EXT_LOG_E("Failed to set interface up: %{public}s", devName.c_str());
         }
     }
@@ -1157,9 +1181,15 @@ void EthernetManagement::EnableAllInterfaces()
 void EthernetManagement::DisableAllInterfaces()
 {
     NETMGR_EXT_LOG_I("DisableAllInterfaces start");
-    std::shared_lock<std::shared_mutex> lock(mutex_);
-    for (auto &[devName, devState] : devs_) {
-        (void)devState;
+    std::vector<std::string> devNames;
+    {
+        std::shared_lock<std::shared_mutex> lock(mutex_);
+        for (auto &[devName, devState] : devs_) {
+            (void)devState;
+            devNames.push_back(devName);
+        }
+    }
+    for (const auto &devName : devNames) {
         if (NetsysController::GetInstance().SetInterfaceDown(devName) != ERR_NONE) {
             NETMGR_EXT_LOG_E("Failed to set interface down: %{public}s", devName.c_str());
         }
