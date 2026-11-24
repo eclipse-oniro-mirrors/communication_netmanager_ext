@@ -280,6 +280,10 @@ int32_t NetEapHandler::StartEthEap(int32_t netId, const EthEapProfile& profile)
         std::string mergedRegCmd;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            // 记录最近一次成功下发的参数：链路抖动导致 netdev 重建后，需要用同一份参数
+            // 重建 supplicant 会话（重新写 conf / 重启 wpa / 重新注册回调）
+            ethEapProfile_ = profile;
+            hasEthEapProfile_ = true;
             mergedRegCmd = BuildEthEapRegCmd(ethEapRegCmdVec_);
         }
         NETMGR_EXT_LOG_I("StartEthEap merged EXT_AUTH_REG cmd: %{public}s", mergedRegCmd.c_str());
@@ -301,7 +305,63 @@ int32_t NetEapHandler::LogOffEthEap(int32_t netId)
             return EAP_ERRCODE_INVALID_NETID;
         }
     }
+    {
+        // 会话已登出：作废缓存的 802.1X 参数，避免后续链路恢复时用旧凭据重建会话
+        std::lock_guard<std::mutex> lock(mutex_);
+        ethEapProfile_ = EthEapProfile{};
+        hasEthEapProfile_ = false;
+    }
     return eapHdiWpaManager_->StopEap(ethEapIfName_);
+}
+
+int32_t NetEapHandler::RestartEthEapSession(const std::string &ifName)
+{
+    NETMGR_EXT_LOG_I("RestartEthEapSession enter ifName=%{public}s", ifName.c_str());
+    if (eapHdiWpaManager_ == nullptr) {
+        NETMGR_EXT_LOG_E("RestartEthEapSession eapHdiWpaManager_ null");
+        return EAP_ERRCODE_INTERNAL_ERROR;
+    }
+    EthEapProfile profile{};
+    std::string sessionIfName;
+    std::string previousIfName;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!hasEthEapProfile_) {
+            NETMGR_EXT_LOG_E("RestartEthEapSession no cached profile");
+            return EAP_ERRCODE_INVALID_PROFILE;
+        }
+        profile = ethEapProfile_;
+        sessionIfName = ethEapIfName_;
+        previousIfName = ethEapIfName_;
+    }
+    if (!ifName.empty()) {
+        sessionIfName = ifName;
+        SetEthEapIfName(ifName);
+    }
+    if (sessionIfName.empty()) {
+        NETMGR_EXT_LOG_E("RestartEthEapSession empty ifName");
+        return EAP_ERRCODE_INVALID_NETID;
+    }
+    /* 1. 停旧会话：LOGOFF+TERMINATE 让 ethernet_host 内嵌的 wpa 线程退出，释放绑定在旧 netdev
+     *    （旧 ifindex）上的 PF_PACKET 套接字。重建 netdev 后旧套接字既收不到 EAPOL 也发不出去，
+     *    仅下发 REAUTHENTICATE 不会产生任何 EAP 交互。 */
+    (void)eapHdiWpaManager_->StopEap(sessionIfName);
+    /* 2. 重新建链：重写 conf、重启 wpa（重新解析 ifindex 并绑定新 netdev）、重新注册 EAP 事件
+     *    回调，并重放已缓存的 EXT_AUTH_REG 拦截规则（wpa 重启后该注册随进程状态丢失）。 */
+    int32_t ret = StartEthEap(DEFAULT_ETH_EAP_NETID, profile);
+    if (ret != EAP_ERRCODE_SUCCESS && !ifName.empty() && previousIfName != ifName) {
+        // 建链失败回滚网口名：避免后续 Reply/LogOff 使用未建链成功的网口
+        NETMGR_EXT_LOG_W("RestartEthEapSession failed, restore ifName %{public}s", previousIfName.c_str());
+        SetEthEapIfName(previousIfName);
+    }
+    NETMGR_EXT_LOG_I("RestartEthEapSession done ret=%{public}d ifName=%{public}s", ret, sessionIfName.c_str());
+    return ret;
+}
+
+bool NetEapHandler::HasCachedEthEapProfile()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return hasEthEapProfile_;
 }
 
 void NetEapHandler::GetIfaceNameFromNetId(int32_t netId)

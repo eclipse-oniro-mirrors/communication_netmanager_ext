@@ -44,6 +44,15 @@ public:
     void SetEthEapIfName(const std::string &ifName);
     int32_t StartEthEap(int32_t netId, const EthEapProfile& profile);
     int32_t LogOffEthEap(int32_t netId);
+    /**
+     * Rebuild the supplicant session: stop the embedded wpa (LOGOFF+TERMINATE), start it again on
+     * the current netdev, re-register the EAP event callback and replay all cached EXT_AUTH_REG
+     * rules. Needed after a link flap that re-created the netdev (ifindex changed): the running
+     * wpa keeps its PF_PACKET socket bound to the old ifindex, so the cached session cannot recover.
+     */
+    int32_t RestartEthEapSession(const std::string &ifName);
+    /** 是否已缓存可复用的 802.1X 参数（即会话曾成功建立且未被 LogOff 清理） */
+    bool HasCachedEthEapProfile();
 #endif
 
 private:
@@ -64,6 +73,9 @@ private:
     std::shared_ptr<EapHdiWpaManager> eapHdiWpaManager_;
     std::vector<std::string> ethEapRegCmdVec_;
     std::string ethEapIfName_;
+    /* 最近一次成功下发的 802.1X 参数，用于链路抖动后重建 supplicant 会话（受 mutex_ 保护） */
+    EthEapProfile ethEapProfile_{};
+    bool hasEthEapProfile_ = false;
 #endif
 };
 } // namespace NetManagerStandard

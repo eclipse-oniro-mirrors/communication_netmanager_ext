@@ -23,14 +23,20 @@
 #include <thread>
 #include <unistd.h>
 
+// 必须在项目头文件之前定义：本套件用例（OnEapEventReportTest007/008、TearDown）需要访问
+// EthEapAutoAuthController / NetEapHandler 的私有成员，否则 private 成员访问无法编译
+#ifdef GTEST_API_
+#define private public
+#define protected public
+#endif
+
 #include "eth_eap_profile.h"
 #include "eap_hdi_wpa_manager.h"
 #include "netmgr_ext_log_wrapper.h"
 #include "net_manager_constants.h"
-
-#ifdef GTEST_API_
-#define private public
-#define protected public
+#ifdef NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE
+#include "eth_eap_auto_auth_controller.h"
+#include "eth_eap_state_manager.h"
 #endif
 
 namespace OHOS {
@@ -683,6 +689,59 @@ HWTEST_F(EapHdiWpaManagerTest, OnEapEventReportTest006, TestSize.Level1)
     // 完整合法报文：bufferLen 与 Base64 解码字节数一致，解析成功后走通知链路
     int32_t ret = EapHdiWpaManager::OnEapEventReport(nullptr, "wlan0", "0:1:4:258:3:QUJD");
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+}
+
+/**
+ * @tc.name: OnEapEventReportTest007
+ * @tc.desc: 数据面 EAP-Success(record) 只透传给应用：
+ * 不再驱动状态机/刷新 DHCP（成功统一由 "802.1 Authentication Complete" 字符串通道处理）；Failure/普通报文分别处理
+ * @tc.type: FUNC
+ */
+HWTEST_F(EapHdiWpaManagerTest, OnEapEventReportTest007, TestSize.Level1)
+{
+#ifdef NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE
+    auto &controller = EthEapAutoAuthController::GetInstance();
+    controller.enterpriseOccupied_.store(true);
+    controller.enterpriseRound_.store(true);
+    controller.authenticating_.store(true);
+    EthEapStateManager::GetInstance().SetState(EthEapState::STATE_AUTHENTICATING, "");
+    // record 形态的 EAP-Success（msgType:msgId:eapCode=3:eapType:bufferLen:base64）：仅透传应用
+    EXPECT_EQ(EapHdiWpaManager::OnEapEventReport(nullptr, "eth0", "1:1:3:1:3:BAQE"), NETMANAGER_SUCCESS);
+    EXPECT_EQ(EthEapStateManager::GetInstance().GetState(), EthEapState::STATE_AUTHENTICATING);
+    EXPECT_TRUE(controller.enterpriseRound_.load());
+    // 数据面 EAP-Failure（eapCode=4）：走失败上报分支
+    EXPECT_EQ(EapHdiWpaManager::OnEapEventReport(nullptr, "eth0", "1:3:4:1:3:BAQE"), NETMANAGER_SUCCESS);
+    // 普通 EAP 报文（eapCode=1）：既不刷新 DHCP 也不上报失败，仅透传给应用
+    EXPECT_EQ(EapHdiWpaManager::OnEapEventReport(nullptr, "eth0", "1:4:1:25:3:BAQE"), NETMANAGER_SUCCESS);
+    controller.OnEnterpriseAppReleased();
+    // 复位全局状态机：OnEnterpriseAppReleased 只清 controller 标志，不改 EthEapStateManager
+    EthEapStateManager::GetInstance().SetRetryCount(0);
+    EthEapStateManager::GetInstance().SetState(EthEapState::STATE_IDLE, "");
+#endif
+}
+
+/**
+ * @tc.name: OnEapEventReportTest008
+ * @tc.desc: record 形态的 EAP-Success 与认证轮次无关：不驱动状态机、不刷新 DHCP，仅透传给应用
+ * @tc.type: FUNC
+ */
+HWTEST_F(EapHdiWpaManagerTest, OnEapEventReportTest008, TestSize.Level1)
+{
+#ifdef NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE
+    auto &controller = EthEapAutoAuthController::GetInstance();
+    controller.enterpriseOccupied_.store(false);
+    controller.enterpriseRound_.store(false);
+    controller.authenticating_.store(true);
+    EthEapStateManager::GetInstance().SetState(EthEapState::STATE_AUTHENTICATING, "");
+    EXPECT_EQ(EapHdiWpaManager::OnEapEventReport(nullptr, "eth0", "1:1:3:1:3:BAQE"), NETMANAGER_SUCCESS);
+    // 未驱动状态机：认证轮次与状态均保持原样
+    EXPECT_EQ(EthEapStateManager::GetInstance().GetState(), EthEapState::STATE_AUTHENTICATING);
+    EXPECT_TRUE(controller.authenticating_.load());
+    controller.StopAutoAuth();
+    // 复位全局状态机：StopAutoAuth 只清 controller 标志，不改 EthEapStateManager
+    EthEapStateManager::GetInstance().SetRetryCount(0);
+    EthEapStateManager::GetInstance().SetState(EthEapState::STATE_IDLE, "");
+#endif
 }
 
 } // namespace NetManagerStandard
