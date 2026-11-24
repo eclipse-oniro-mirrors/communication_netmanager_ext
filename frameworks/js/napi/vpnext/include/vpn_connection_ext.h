@@ -24,6 +24,7 @@ namespace {
 constexpr const char *VPN_EXT_MODULE_NAME = "net.vpnExtension";
 constexpr const char *CREATE_VPN_CONNECTION = "createVpnConnection";
 constexpr const char *START_VPN_EXTENSION = "startVpnExtensionAbility";
+constexpr const char *CONNECT_TO_VPN_EXTENSION = "connectToVpnExtension";
 constexpr const char *STOP_VPN_EXTENSION = "stopVpnExtensionAbility";
 constexpr const char *UPDATE_VPN_AUTHORIZE = "updateVpnAuthorizedState";
 constexpr const char *VPN_CONNECTION_EXT = "VpnConnectionExt";

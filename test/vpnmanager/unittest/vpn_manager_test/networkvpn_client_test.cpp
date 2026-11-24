@@ -579,6 +579,13 @@ HWTEST_F(NetworkVpnClientTest, StopVpnExtensionAbilityTest_01, TestSize.Level1)
     EXPECT_NE(result, ERR_OK);
 }
 
+HWTEST_F(NetworkVpnClientTest, ConnectToVpnExtensionTest_01, TestSize.Level1)
+{
+    OHOS::AAFwk::Want want;
+    int32_t result = networkVpnClient_.ConnectToVpnExtension(want);
+    EXPECT_NE(result, ERR_OK);
+}
+
 HWTEST_F(NetworkVpnClientTest, RegisterVpnEvent002, TestSize.Level1)
 {
     NetManagerExtAccessToken access;

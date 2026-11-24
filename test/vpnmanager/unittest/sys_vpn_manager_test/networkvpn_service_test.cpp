@@ -845,23 +845,20 @@ HWTEST_F(NetworkVpnServiceTest, RegisterBundleName001, TestSize.Level1)
 
     std::string bundleName = "vpntest";
     std::string abilityName = "vpnAbility";
-    EXPECT_EQ(instance_->RegisterBundleName(bundleName, abilityName), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(instance_->RegisterBundleName(bundleName, abilityName, 0), NETMANAGER_EXT_SUCCESS);
 }
 
 HWTEST_F(NetworkVpnServiceTest, OnExtensionStateChanged001, TestSize.Level1)
 {
-    int ret = 0;
-    if (instance_->vpnHapObserver_ == nullptr) {
-        instance_->vpnHapObserver_ = new NetworkVpnService::VpnHapObserver(*instance_);
-        ret = NETMANAGER_EXT_SUCCESS;
-    }
-    ASSERT_NE(instance_->vpnHapObserver_, nullptr);
+    sptr<NetworkVpnService::VpnHapObserver> vpnHapObserver =
+        new NetworkVpnService::VpnHapObserver(*instance_, "vpntest", "vpnAbility", 0);
+    ASSERT_NE(vpnHapObserver, nullptr);
     AppExecFwk::AbilityStateData abilityStateData;
-    instance_->vpnHapObserver_->OnExtensionStateChanged(abilityStateData);
+    vpnHapObserver->OnExtensionStateChanged(abilityStateData);
     AppExecFwk::ProcessData processData;
-    instance_->vpnHapObserver_->OnProcessCreated(processData);
-    instance_->vpnHapObserver_->OnProcessStateChanged(processData);
-    instance_->vpnHapObserver_->OnProcessDied(processData);
+    vpnHapObserver->OnProcessCreated(processData);
+    vpnHapObserver->OnProcessStateChanged(processData);
+    vpnHapObserver->OnProcessDied(processData);
 }
 
 HWTEST_F(NetworkVpnServiceTest, OnVpnConnStateChanged001, TestSize.Level1)

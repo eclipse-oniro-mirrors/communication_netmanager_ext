@@ -32,7 +32,9 @@ namespace NetManagerAni {
 
 sptr<NetManagerStandard::VpnConfig> ConvertToVpnConfig(const VpnConfigData &data);
 
-int32_t StartVpnExtensionAbility(AniEnv **env, AniObject *wantObj);
+int32_t StartVpnExtensionAbility(AniEnv **env, AniObject *wantObj, bool systemProxyKeepalive);
+int32_t ConnectToVpnExtension(AniEnv **env, AniObject *wantObj);
+int32_t PrepareVpnConnection(int64_t &ptr);
 int32_t StopVpnExtensionAbility(AniEnv **env, AniObject *wantObj);
 int32_t SetAlwaysOnVpnEnabled(bool enable, const rust::String &bundleName);
 int32_t IsAlwaysOnVpnEnabled(const rust::String &bundleName, bool &isEnabled);

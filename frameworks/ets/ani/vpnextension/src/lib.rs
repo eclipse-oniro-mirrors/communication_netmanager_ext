@@ -20,7 +20,8 @@ mod wrapper;
 ani_rs::ani_constructor! {
     namespace "@ohos.net.vpnExtension.vpnExtension"
     [
-        "startVpnExtensionAbilitySync": vpnext::start_vpn_extension_ability,
+        "startVpnExtensionAbilityNative": vpnext::start_vpn_extension_ability,
+        "connectToVpnExtensionSync": vpnext::connect_to_vpn_extension,
         "stopVpnExtensionAbilitySync": vpnext::stop_vpn_extension_ability,
         "setAlwaysOnVpnEnabledSync": vpnext::set_always_on_vpn_enabled,
         "isAlwaysOnVpnEnabledSync": vpnext::is_always_on_vpn_enabled,

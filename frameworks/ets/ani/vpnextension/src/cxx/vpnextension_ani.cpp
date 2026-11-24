@@ -59,6 +59,7 @@ constexpr const char *ALWAYS_ON_VPN_URI =
 constexpr const char *KEY_ALWAYS_ON_VPN = "settings.alwayson.vpn";
 constexpr const char *VPN_DIALOG_POSTFIX = "**vpndialog**";
 constexpr const char *VPN_DIALOG_BUNDLENAME = "com.ohos.vpndialog";
+constexpr const char *VPN_EXT_KEEPALIVE_PARAM = "systemProxyKeepalive";
 constexpr const char *EDM_VPN_DISABLE_KEY = "persist.edm.vpn_disable";
 constexpr int32_t MAX_BUNDLE_NAME_LENGTH = 256;
 
@@ -134,6 +135,8 @@ public:
         AAFwk::WantParams wantParams = want.GetParams();
         wantParams.SetParam("myParams", AAFwk::WantParamWrapper::Box(cachedParams));
         want.SetParams(wantParams);
+        // VpnDialog forwards its top-level parameters when starting the VPN extension.
+        want.SetParam(VPN_EXT_KEEPALIVE_PARAM, cachedwant.GetBoolParam(VPN_EXT_KEEPALIVE_PARAM, false));
         want.SetElementName(VPN_DIALOG_BUNDLENAME, "VpnServiceExtAbility");
         want.SetParam("bundleName", bundleName);
         want.SetParam("abilityName", abilityName + VPN_DIALOG_POSTFIX);
@@ -198,7 +201,7 @@ static int32_t CheckVpnPermission(const std::string &bundleName, std::string &vp
 #endif // SUPPORT_SYSVPN
 
 #ifdef ENABLE_VPN_FOR_USER0
-static void HandleEnterpriseVpnPermission(const std::string &bundleName)
+static int32_t HandleEnterpriseVpnPermission(const std::string &bundleName)
 {
     int32_t ret = NetManagerStandard::NetworkVpnClient::GetInstance().UpdateVpnPermission("1");
     if (ret != NetManagerStandard::NETMANAGER_EXT_SUCCESS) {
@@ -208,6 +211,7 @@ static void HandleEnterpriseVpnPermission(const std::string &bundleName)
         NETMANAGER_EXT_LOGI("Update ENTERPRISE_VPN permission success, bundleName=%{public}s",
             bundleName.c_str());
     }
+    return ret;
 }
 #endif
 
@@ -313,8 +317,7 @@ static int32_t ProcessPermissionRequests(const std::string &bundleName, const st
         if (NetManagerStandard::NetManagerPermission::CheckPermission(NetManagerStandard::Permission::ENTERPRISE_VPN)) {
             NETMANAGER_EXT_LOGI("StartVpnExtensionAbility has ENTERPRISE_VPN permission, bundleName: %{public}s",
                 bundleName.c_str());
-            HandleEnterpriseVpnPermission(bundleName);
-            return PERM_RESULT_AUTHORIZED;
+            return HandleEnterpriseVpnPermission(bundleName);
         }
 #endif
         NETMANAGER_EXT_LOGE("dataShareHelperUtils Query error, err = %{public}d", ret);
@@ -399,9 +402,15 @@ int32_t CreateVpnConnection(AniEnv **env, AniObject *contextObj, int64_t &ptr)
         return NetManagerStandard::NETMANAGER_EXT_ERR_PARAMETER_ERROR;
     }
 
-    auto errCode = NetManagerStandard::NetworkVpnClient::GetInstance().CreateVpnConnection(true);
+    return PrepareVpnConnection(ptr);
+}
+
+int32_t PrepareVpnConnection(int64_t &ptr)
+{
+    auto &client = NetManagerStandard::NetworkVpnClient::GetInstance();
+    auto errCode = client.CreateVpnConnection(true);
     if (errCode == NetManagerStandard::NETMANAGER_EXT_SUCCESS) {
-        ptr = reinterpret_cast<int64_t>(&NetManagerStandard::NetworkVpnClient::GetInstance());
+        ptr = reinterpret_cast<int64_t>(&client);
     }
 
     return errCode;
@@ -426,7 +435,23 @@ int32_t DestroyVpnObserver(const int64_t ptr)
     return NetManagerStandard::NETMANAGER_EXT_SUCCESS;
 }
 
-int32_t StartVpnExtensionAbility(AniEnv **env, AniObject *wantObj)
+int32_t ConnectToVpnExtension(AniEnv **env, AniObject *wantObj)
+{
+    if (env == nullptr || *env == nullptr || wantObj == nullptr) {
+        NETMANAGER_EXT_LOGE("ConnectToVpnExtension parameter error");
+        return NetManagerStandard::NETMANAGER_EXT_ERR_PARAMETER_ERROR;
+    }
+    AAFwk::Want want;
+    if (!AppExecFwk::UnwrapWant(reinterpret_cast<ani_env *>(*env), *reinterpret_cast<ani_object *>(wantObj), want)) {
+        NETMANAGER_EXT_LOGE("ConnectToVpnExtension failed to parse want");
+        return NetManagerStandard::NETMANAGER_EXT_ERR_PARAMETER_ERROR;
+    }
+    int32_t ret = NetManagerStandard::NetworkVpnClient::GetInstance().ConnectToVpnExtension(want);
+    NETMANAGER_EXT_LOGI("execute ConnectToVpnExtension result: %{public}d", ret);
+    return ret;
+}
+
+int32_t StartVpnExtensionAbility(AniEnv **env, AniObject *wantObj, bool systemProxyKeepalive)
 {
     if (env == nullptr || *env == nullptr || wantObj == nullptr) {
         NETMANAGER_EXT_LOGE("funciton prameter error");
@@ -438,13 +463,16 @@ int32_t StartVpnExtensionAbility(AniEnv **env, AniObject *wantObj)
         NETMANAGER_EXT_LOGE("Failed to parse want");
         return NetManagerStandard::NETMANAGER_EXT_ERR_PARAMETER_ERROR;
     }
-
-    AniVpnMonitor::GetInstance().CacheCurrentWant(want);
     std::string bundleName = want.GetElement().GetBundleName();
     std::string abilityName = want.GetElement().GetAbilityName();
     std::string selfAppName;
     std::string selfBundleName;
     NetManagerStandard::NetworkVpnClient::GetInstance().GetSelfAppName(selfAppName, selfBundleName);
+    bool isDialogForward = selfBundleName == VPN_DIALOG_BUNDLENAME &&
+        abilityName.find(VPN_DIALOG_POSTFIX) != std::string::npos;
+    want.SetParam(VPN_EXT_KEEPALIVE_PARAM, systemProxyKeepalive ||
+        (isDialogForward && want.GetBoolParam(VPN_EXT_KEEPALIVE_PARAM, false)));
+    AniVpnMonitor::GetInstance().CacheCurrentWant(want);
     if (selfBundleName != VPN_DIALOG_BUNDLENAME || abilityName.find(VPN_DIALOG_POSTFIX) == std::string::npos) {
         int32_t permResult = ProcessPermissionRequests(bundleName, abilityName, selfAppName);
         if (permResult == PERM_RESULT_AUTHORIZED_AFTER_DIALOG) {
@@ -453,8 +481,9 @@ int32_t StartVpnExtensionAbility(AniEnv **env, AniObject *wantObj)
         } else if (permResult == PERM_RESULT_DENIED_AFTER_DIALOG) {
             execute_vpn_ext_authorization_result(false);
             return NetManagerStandard::NETMANAGER_EXT_ERR_PERMISSION_DENIED;
-        } else if (permResult == PERM_RESULT_FAILED) {
-            return NetManagerStandard::NETMANAGER_EXT_ERR_PERMISSION_DENIED;
+        } else if (permResult != PERM_RESULT_AUTHORIZED) {
+            return permResult == PERM_RESULT_FAILED ? NetManagerStandard::NETMANAGER_EXT_ERR_PERMISSION_DENIED
+                                                    : permResult;
         }
     }
 

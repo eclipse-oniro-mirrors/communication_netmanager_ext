@@ -17,6 +17,7 @@
 #define NETWORK_VPN_SERVICE_H
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -131,6 +132,8 @@ class NetworkVpnService : public SystemAbility, public NetworkVpnServiceStub, pr
     struct MultiVpnEventCallback : RefBase {
         std::string bundleName;
         int32_t userId;
+        int32_t callingUid = -1;
+        int32_t callingPid = -1;
         sptr<IVpnEventCallback> callback;
     };
 #endif // SUPPORT_SYSVPN
@@ -282,6 +285,7 @@ public:
     int32_t GetSelfAppName(std::string &selfAppName, std::string &selfBundleName) override;
     int32_t GetAppNameByUid(int32_t uid, std::string &appName, std::string &bundleName);
     int32_t StartVpnExtensionAbility(const AAFwk::Want& want) override;
+    int32_t ConnectToVpnExtension(const AAFwk::Want& want) override;
 
     int32_t StopVpnExtensionAbility(const AAFwk::Want& want) override;
     int32_t RequestVpnPermission(int32_t uid, const std::string &bundleName, const std::string &abilityName,
@@ -295,7 +299,10 @@ public:
 
     void NotifyAllowConnectVpnBundleNameChanged(std::set<std::string> &&allowConnectVpnBundleName,
         std::set<std::string> &&allowVpnStartWithoutCheckPermissions);
-    int32_t StopVpnExtensionAbility(const std::string &bundleName, const std::string &abilityName);
+    // Virtual for testability.
+    virtual int32_t StopVpnExtensionAbility(const std::string &bundleName, const std::string &abilityName);
+    virtual bool IsVpnExtensionRunning(int32_t uid, const std::string &bundleName,
+        const std::string &abilityName, int32_t excludePid);
     void ReportVpnTrace(std::vector<VpnTrace> &traceList);
     VpnTrace CreateVpnTrace(std::string &bundleName, uint8_t operatorType, int32_t errorCode, VpnConfig vpnConfig = {});
 
@@ -318,7 +325,7 @@ private:
     int32_t SyncRegisterMultiVpnEvent(const sptr<IVpnEventCallback> callback, const std::string &vpnBundleName);
     int32_t SyncUnregisterMultiVpnEvent(const sptr<IVpnEventCallback> callback);
     int32_t RemoteUnregisterMultiVpnEvent(const sptr<IVpnEventCallback> &callback,
-        int32_t &userId,  std::string &bundleName);
+        sptr<MultiVpnEventCallback> &callbackInfo);
     #endif // SUPPORT_SYSVPN
 
     void OnNetSysRestart();
@@ -368,6 +375,7 @@ private:
     void CloseHeldVpnFd(const std::string &vpnId);
     void CloseHeldVpnFdOfVpn(const std::shared_ptr<NetVpnImpl> &vpnObj);
     int32_t DestroyVpnExt();
+    int32_t DestroyVpnInternal();
     int32_t DestroyVpnIdExt(std::string vpnId);
     int64_t GetCurTimestamp();
     std::string ConvertVpnTracesToJsonString(const std::vector<VpnTrace>& traces);
@@ -394,6 +402,7 @@ private:
         std::vector<int32_t> &activeUserIds);
     int32_t DestroyMultiVpn(int32_t callingUid);
     void DestroyMultiVpnByUserId(int32_t userId, const std::string &bundleName);
+    void DestroyMultiVpnByCreator(int32_t uid, int32_t pid);
     void TryDestroyInnerChannel();
     int32_t DestroyMultiVpn(const std::shared_ptr<NetVpnImpl> &vpnObj, bool needErase = true);
     int32_t InitMultiVpnInfo(const std::string &vpnId, int32_t vpnType,
@@ -410,8 +419,62 @@ private:
     int32_t IsNotExistVpn(bool isVpnExtCall);
     std::string GetBundleName();
     std::set<std::string> GetCurrentVpnAbilityName();
-    void ClearCurrentVpnUserInfo(int32_t uid, bool fromSetupVpn);
-    void UnregVpnHpObserver(const sptr<NetworkVpnService::VpnHapObserver> &VpnHapObserver);
+    struct VpnExtensionStartContext {
+        int32_t uid;
+        int32_t pid;
+        bool isSystemCaller;
+        bool (*isVpnDisabled)();
+    };
+    int32_t CheckVpnExtensionCaller(const AAFwk::Want &want, int32_t &uid, int32_t &pid);
+    int32_t CheckVpnExtensionCaller(const AAFwk::Want &want, int32_t &uid, int32_t &pid,
+        const VpnExtensionStartContext &caller, const std::function<bool(int32_t, std::string &)> &getBundleName);
+    bool IsVpnCreatorLocked(int32_t uid, int32_t pid);
+    struct VpnExtKeepaliveInfo {
+        std::string bundleName;
+        std::string abilityName;
+    };
+    // Caller holds netVpnMutex_ exclusively for Update, shared or exclusively for Get.
+    void UpdateVpnExtKeepaliveLocked(int32_t uid, bool keepalive, const std::string &bundleName,
+        const std::string &abilityName);
+    bool GetVpnExtKeepaliveLocked(int32_t uid, VpnExtKeepaliveInfo &info);
+    bool GetVpnExtKeepaliveInfo(int32_t uid, VpnExtKeepaliveInfo &info, bool requireIdle = false);
+    int32_t RestoreKeepaliveMainProcess(int32_t uid, int32_t pid, const std::string &bundleName,
+        const std::string &abilityName);
+    bool NeedStopKeepaliveVpnExtLocked(int32_t uid);
+    void StopKeepaliveVpnExtIfIdle(int32_t uid);
+    void StopIdleKeepaliveVpnExtensions();
+    void ClearDiedVpnExtKeepalive(int32_t uid, int32_t pid);
+    bool BeginVpnExtLifecycleOperation(int32_t uid, bool checkIdle, int32_t diedPid);
+    void EndVpnExtLifecycleOperation(int32_t uid);
+    class VpnExtLifecycleGuard {
+    public:
+        VpnExtLifecycleGuard(NetworkVpnService &service, int32_t uid, bool checkIdle = false, int32_t diedPid = 0)
+            : service_(service), uid_(uid), active_(service.BeginVpnExtLifecycleOperation(uid, checkIdle, diedPid))
+        {}
+        ~VpnExtLifecycleGuard()
+        {
+            if (active_) {
+                service_.EndVpnExtLifecycleOperation(uid_);
+            }
+        }
+        VpnExtLifecycleGuard(const VpnExtLifecycleGuard &) = delete;
+        VpnExtLifecycleGuard &operator=(const VpnExtLifecycleGuard &) = delete;
+        explicit operator bool() const
+        {
+            return active_;
+        }
+
+    private:
+        NetworkVpnService &service_;
+        int32_t uid_;
+        bool active_;
+    };
+#ifdef SUPPORT_SYSVPN
+    int32_t NotifyConnectStageInternal(const std::string &stage, int32_t result);
+#endif
+    void ClearCurrentVpnUserInfo(int32_t uid, int32_t pid, bool fromSetupVpn);
+    // Virtual for testability.
+    virtual void UnregVpnHpObserver(const sptr<NetworkVpnService::VpnHapObserver> &VpnHapObserver);
     bool IsCurrentVpnPid(int32_t uid, int32_t pid, bool &isMainProc,
         AppExecFwk::ProcessType processType = AppExecFwk::ProcessType::NORMAL,
         AppExecFwk::ExtensionAbilityType extensionType = AppExecFwk::ExtensionAbilityType::UNSPECIFIED);
@@ -422,7 +485,8 @@ private:
 #endif
     bool IsDistributedModemSharingVpn();
     bool IsWantBundleNameValid(const AAFwk::Want &want, int32_t uid);
-    int32_t RegisterBundleName(const std::string &bundleName, const std::string &abilityName);
+    int32_t RegisterBundleName(const std::string &bundleName, const std::string &abilityName, int32_t uid,
+        bool keepalive = false);
 
 private:
     ServiceRunningState state_ = ServiceRunningState::STATE_STOPPED;
@@ -440,6 +504,11 @@ private:
 #endif // SUPPORT_SYSVPN
     ffrt::shared_mutex vpnEventCallbacksMutex_;
     std::vector<sptr<IVpnEventCallback>> vpnEventCallbacks_;
+    struct VpnEventCallbackOwner {
+        int32_t uid;
+        int32_t pid;
+    };
+    std::map<IRemoteObject *, VpnEventCallbackOwner> vpnEventCallbackOwners_;
     bool hasSARemoved_ = false;
     int32_t userId_ = -1;
 
@@ -464,21 +533,29 @@ private:
 public:
     class VpnHapObserver : public AppExecFwk::ApplicationStateObserverStub {
     public:
-        explicit VpnHapObserver(NetworkVpnService &vpnService, const std::string &bundleName)
-            : vpnService_(vpnService), bundleName_(bundleName), hasAbilityName_(false) {};
+        explicit VpnHapObserver(NetworkVpnService &vpnService, const std::string &bundleName, int32_t uid)
+            : vpnService_(vpnService), bundleName_(bundleName), uid_(uid) {};
         explicit VpnHapObserver(NetworkVpnService &vpnService, const std::string &bundleName,
-            const std::string &abilityName)
-            : vpnService_(vpnService), bundleName_(bundleName), abilityName_(abilityName), hasAbilityName_(true) {};
+            const std::string &abilityName, int32_t uid, bool keepalive = false)
+            : vpnService_(vpnService), bundleName_(bundleName), abilityName_(abilityName), uid_(uid),
+              hasAbilityName_(true), needsKeepaliveExitCleanup_(keepalive) {};
         virtual ~VpnHapObserver() = default;
         void OnExtensionStateChanged(const AppExecFwk::AbilityStateData &abilityStateData) override ;
         void OnProcessCreated(const AppExecFwk::ProcessData &processData) override ;
         void OnProcessStateChanged(const AppExecFwk::ProcessData &processData) override ;
         void OnProcessDied(const AppExecFwk::ProcessData &processData) override ;
     private:
+        void OnMainProcessDied(const AppExecFwk::ProcessData &processData);
+        void DestroyVpnOnProcessDied(const AppExecFwk::ProcessData &processData, bool isMainProc,
+            bool isKeepalive);
+        void StopVpnExtOnMainDied();
         NetworkVpnService& vpnService_;
         std::string bundleName_;
         std::string abilityName_;
+        const int32_t uid_;
         bool hasAbilityName_ = false;
+        // Protected by netVpnMutex_. The exit can arrive after the keepalive record is erased.
+        bool needsKeepaliveExitCleanup_ = false;
     };
     class VpnAbilityConnect : public AAFwk::AbilityConnectionStub {
     public:
@@ -516,6 +593,11 @@ private:
         std::weak_ptr<NetworkVpnService> client_;
     };
     void OnRemoteDied(const wptr<IRemoteObject> &remoteObject);
+    void OnRemoteDiedInternal(const wptr<IRemoteObject> &remoteObject);
+    VpnEventCallbackOwner GetVpnEventCallbackOwner(const sptr<IRemoteObject> &remoteObject);
+#ifdef SUPPORT_SYSVPN
+    bool HandleMultiVpnRemoteDied(const sptr<IVpnEventCallback> &callback, std::vector<VpnTrace> &vpnTraceList);
+#endif // SUPPORT_SYSVPN
     bool AddClientDeathRecipient(const sptr<IVpnEventCallback> &callback);
     void RemoveClientDeathRecipient(const sptr<IVpnEventCallback> &callback);
     void RemoveALLClientDeathRecipient();
@@ -528,6 +610,12 @@ private:
     std::string currentVpnBundleName_;
     ffrt::shared_mutex vpnPidMapMutex_;
     std::map<int32_t, int32_t> setVpnPidMap_;
+    // netVpnMutex_ precedes vpnPidMapMutex_. Never hold vpnExtLifecycleMutex_ across IPC.
+    std::mutex vpnExtLifecycleMutex_;
+    std::set<int32_t> vpnExtLifecycleOperations_;
+    std::set<int32_t> vpnExtPendingIdleChecks_;
+    std::map<int32_t, std::set<int32_t>> vpnExtPendingDeaths_;
+    std::map<int32_t, VpnExtKeepaliveInfo> vpnExtKeepaliveMap_; // Guarded by netVpnMutex_.
     std::atomic<int32_t> currSetUpVpnPid_ = 0;
     std::set<std::string> currentVpnAbilityName_;
     std::shared_mutex allowConnectVpnBundleNameMutex_;

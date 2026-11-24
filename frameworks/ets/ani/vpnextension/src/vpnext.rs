@@ -38,10 +38,35 @@ pub fn get_native_ptr<'local>(env: &AniEnv<'local>, obj: &AniObject) -> i64 {
 pub fn start_vpn_extension_ability<'local>(
     env: &AniEnv<'local>,
     want: AniRef<'local>,
+    system_proxy_keepalive: bool,
 ) -> Result<(), BusinessError> {
     let want_obj = AniObject::from(want);
-    VpnExtClient::start_vpn_extension_ability(env, &want_obj)
+    VpnExtClient::start_vpn_extension_ability(env, &want_obj, system_proxy_keepalive)
         .map_err(convert_to_business_error)
+}
+
+#[ani_rs::native]
+pub fn connect_to_vpn_extension<'local>(
+    env: &AniEnv<'local>,
+    want: AniRef<'local>,
+) -> Result<AniRef<'local>, BusinessError> {
+    let want_obj = AniObject::from(want);
+    let native_ptr = VpnExtClient::prepare_vpn_connection().map_err(convert_to_business_error)?;
+    let connection = make_vpn_connection(env, native_ptr)?;
+    VpnExtClient::connect_to_vpn_extension(env, &want_obj).map_err(convert_to_business_error)?;
+    Ok(connection)
+}
+
+fn make_vpn_connection<'local>(env: &AniEnv<'local>, native_ptr: i64) -> Result<AniRef<'local>, BusinessError> {
+    let class = env.find_class(VPN_CONNECTION_INNER_CLASS).map_err(|e| {
+        BusinessError::new(-1, format!("Failed to find VpnConnectionInner class: {}", e))
+    })?;
+    let obj = env
+        .new_object_with_signature(&class, VPN_INNER_CLASS_CTOR_SIG, (native_ptr,))
+        .map_err(|e| {
+            BusinessError::new(-1, format!("Failed to create VpnConnectionInner: {}", e))
+        })?;
+    Ok(obj.into())
 }
 
 #[ani_rs::native]
@@ -78,16 +103,7 @@ pub fn create_vpn_connection<'local>(
 ) -> Result<AniRef<'local>, BusinessError> {
     let context_obj = AniObject::from(context);
     let native_ptr = VpnExtClient::create_vpn_connection(env, &context_obj).map_err(convert_to_business_error)?;
-
-    let class = env.find_class(VPN_CONNECTION_INNER_CLASS).map_err(|e| {
-        BusinessError::new(-1, format!("Failed to find VpnConnectionInner class: {}", e))
-    })?;
-    let obj = env
-        .new_object_with_signature(&class, VPN_INNER_CLASS_CTOR_SIG, (native_ptr,))
-        .map_err(|e| {
-            BusinessError::new(-1, format!("Failed to create VpnConnectionInner: {}", e))
-        })?;
-    Ok(obj.into())
+    make_vpn_connection(env, native_ptr)
 }
 
 #[ani_rs::native]
