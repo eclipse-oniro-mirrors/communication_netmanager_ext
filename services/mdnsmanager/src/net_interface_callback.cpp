@@ -41,10 +41,12 @@ int32_t NetInterfaceStateCallback::OnInterfaceAddressUpdated(const std::string &
 
     std::string ifrName = ifName;
     std::transform(ifrName.begin(), ifrName.end(), ifrName.begin(), ::tolower);
+#ifndef AUTOMOTIVE_ENABLE_MDNS_P2P_IFACE
     if (ifrName.find("p2p") != std::string::npos) {
         NETMGR_EXT_LOG_D("mdns_log Not p2p netcard handle");
         return NETMANAGER_SUCCESS;
     }
+#endif
 
     size_t pos = addr.find("/");
     if (pos == std::string::npos) {

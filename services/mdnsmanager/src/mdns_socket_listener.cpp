@@ -232,9 +232,11 @@ bool MDnsSocketListener::Ifaceverification(ifaddrs *ifa, ifaddrs *loaddr)
 
     std::string ifName(ifa->ifa_name);
     std::transform(ifName.begin(), ifName.end(), ifName.begin(), ::tolower);
+#ifndef AUTOMOTIVE_ENABLE_MDNS_P2P_IFACE
     if (ifName.find("p2p") != std::string::npos) {
         return false;
     }
+#endif
 
     if ((ifa->ifa_flags & IFF_LOOPBACK) && ifa->ifa_addr->sa_family == AF_INET) {
         loaddr = ifa;

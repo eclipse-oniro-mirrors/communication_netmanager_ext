@@ -79,6 +79,7 @@ declare_args() {
   netmanager_ext_fpga_mode_enable = false
   netmanager_ext_feature_read_ccm_json = false
   netmanager_ext_feature_automotive_disable_static_route_config = false
+  netmanager_ext_feature_automotive_enable_mdns_p2p_iface = false
 }
 
 sysvpn_flags = [ "-DSUPPORT_SYSVPN" ]

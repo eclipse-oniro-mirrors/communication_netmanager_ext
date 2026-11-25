@@ -84,6 +84,10 @@ ohos_shared_library("mdns_manager") {
     defines += [ "NETMGR_DEBUG" ]
   }
 
+  if (netmanager_ext_feature_automotive_enable_mdns_p2p_iface) {
+    defines += [ "AUTOMOTIVE_ENABLE_MDNS_P2P_IFACE" ]
+  }
+
   external_deps += [ "hilog:libhilog" ]
 
   part_name = "netmanager_ext"
@@ -139,6 +143,10 @@ ohos_static_library("mdns_manager_static") {
 
   if (enable_netmgr_ext_debug) {
     defines += [ "NETMGR_DEBUG" ]
+  }
+  
+  if (netmanager_ext_feature_automotive_enable_mdns_p2p_iface) {
+    defines += [ "AUTOMOTIVE_ENABLE_MDNS_P2P_IFACE" ]
   }
 
   external_deps += [ "hilog:libhilog" ]
