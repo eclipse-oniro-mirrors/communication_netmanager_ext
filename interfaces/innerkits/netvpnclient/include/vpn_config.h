@@ -16,6 +16,7 @@
 #ifndef NET_VPN_CONFIG_H
 #define NET_VPN_CONFIG_H
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,21 @@
 
 namespace OHOS {
 namespace NetManagerStandard {
+enum VpnConfigUpdateField : uint32_t {
+    VPN_CONFIG_UPDATE_ROUTES = 1U << 0,
+    VPN_CONFIG_UPDATE_DNS_ADDRESSES = 1U << 1,
+    VPN_CONFIG_UPDATE_SEARCH_DOMAINS = 1U << 2,
+    VPN_CONFIG_UPDATE_MTU = 1U << 3,
+    VPN_CONFIG_UPDATE_ACCEPT_IPV4 = 1U << 4,
+    VPN_CONFIG_UPDATE_ACCEPT_IPV6 = 1U << 5,
+    VPN_CONFIG_UPDATE_IS_INTERNAL = 1U << 6,
+    VPN_CONFIG_UPDATE_IS_BLOCKING = 1U << 7,
+    VPN_CONFIG_UPDATE_LOCAL_NETWORK_ROUTED = 1U << 8,
+    VPN_CONFIG_UPDATE_TRUSTED_APPLICATIONS = 1U << 9,
+    VPN_CONFIG_UPDATE_BLOCKED_APPLICATIONS = 1U << 10,
+    VPN_CONFIG_UPDATE_ALL = (1U << 11) - 1,
+};
+
 struct VpnConfig : public Parcelable {
     std::string vpnId_;
     std::vector<INetAddr> addresses_;
@@ -50,6 +66,8 @@ struct VpnConfig : public Parcelable {
     static bool UnmarshallingAddrRoute(Parcel &parcel, VpnConfig* config);
     static bool UnmarshallingVectorString(Parcel &parcel, std::vector<std::string> &vec, uint32_t maxSize);
 };
+
+void MergeVpnConfigForUpdate(VpnConfig &target, const VpnConfig &update, uint32_t updateMask);
 } // namespace NetManagerStandard
 } // namespace OHOS
 #endif // NET_VPN_CONFIG_H

@@ -31,6 +31,7 @@ ohos_shared_library("vpnextension") {
     "src/context/protect_context_ext.cpp",
     "src/context/protect_process_net_context_ext.cpp",
     "src/context/setup_context_ext.cpp",
+    "src/context/update_context_ext.cpp",
     "src/vpn_async_work_ext.cpp",
     "src/vpn_connection_ext.cpp",
     "src/vpn_exec_ext.cpp",

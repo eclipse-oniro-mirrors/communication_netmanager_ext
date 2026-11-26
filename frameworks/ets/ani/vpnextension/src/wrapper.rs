@@ -132,6 +132,15 @@ impl VpnExtClient {
         Ok(fd)
     }
 
+    pub fn update_vpn_config(vpn_connection_ptr: i64, config: bridge::VpnConfig) -> Result<i32, i32> {
+        let config_data: ffi::VpnConfigData = (&config).into();
+        let ret = ffi::UpdateVpnConfig(vpn_connection_ptr, &config_data);
+        if ret != 0 {
+            return Err(ret);
+        }
+        Ok(0)
+    }
+
     pub fn generate_vpn_id(vpn_connection_ptr: i64) -> Result<String, i32> {
         let mut vpn_id = String::new();
         let ret = ffi::GenerateVpnId(vpn_connection_ptr, &mut vpn_id);
@@ -199,6 +208,17 @@ impl From<&bridge::RouteInfo> for ffi::RouteInfoData {
 
 impl From<&bridge::VpnConfig> for ffi::VpnConfigData {
     fn from(config: &bridge::VpnConfig) -> Self {
+        let mut update_fields = 0;
+        update_fields |= u32::from(config.routes.is_some()) << 0;
+        update_fields |= u32::from(config.dns_addresses.is_some()) << 1;
+        update_fields |= u32::from(config.search_domains.is_some()) << 2;
+        update_fields |= u32::from(config.mtu.is_some()) << 3;
+        update_fields |= u32::from(config.is_i_pv4_accepted.is_some()) << 4;
+        update_fields |= u32::from(config.is_i_pv6_accepted.is_some()) << 5;
+        update_fields |= u32::from(config.is_internal.is_some()) << 6;
+        update_fields |= u32::from(config.is_blocking.is_some()) << 7;
+        update_fields |= u32::from(config.trusted_applications.is_some()) << 9;
+        update_fields |= u32::from(config.blocked_applications.is_some()) << 10;
         Self {
             vpn_id: config.vpn_id.clone().unwrap_or_default(),
             addresses: config.addresses.iter().map(Into::into).collect(),
@@ -219,6 +239,7 @@ impl From<&bridge::VpnConfig> for ffi::VpnConfigData {
             is_local_network_routed: config.is_local_network_routed.unwrap_or(false),
             trusted_applications: config.trusted_applications.clone().unwrap_or_default(),
             blocked_applications: config.blocked_applications.clone().unwrap_or_default(),
+            update_fields,
         }
     }
 }
@@ -265,6 +286,7 @@ pub(crate) mod ffi {
         pub is_local_network_routed: bool,
         pub trusted_applications: Vec<String>,
         pub blocked_applications: Vec<String>,
+        pub update_fields: u32,
     }
 
     extern "Rust" {
@@ -306,6 +328,7 @@ pub(crate) mod ffi {
         fn UpdateVpnAuthorizedState(bundleName: &String, state: &mut bool) -> i32;
 
         fn Create(ptr: i64, config: &VpnConfigData, fd: &mut i32) -> i32;
+        fn UpdateVpnConfig(ptr: i64, config: &VpnConfigData) -> i32;
         fn Protect(ptr: i64, socketFd: i32) -> i32;
         fn DestroyVpn(ptr: i64, vpnId: &String) -> i32;
         fn ProtectProcessNet(ptr: i64) -> i32;

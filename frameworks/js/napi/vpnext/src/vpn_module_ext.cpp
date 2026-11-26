@@ -582,6 +582,7 @@ napi_value RegisterVpnExtModule(napi_env env, napi_value exports)
                                     DECLARE_NAPI_FUNCTION(ON, VpnConnectionExt::On),
                                     DECLARE_NAPI_FUNCTION(OFF, VpnConnectionExt::Off),
                                     DECLARE_NAPI_FUNCTION(SET_UP_EXT, VpnConnectionExt::SetUp),
+                                    DECLARE_NAPI_FUNCTION(UPDATE_VPN_CONFIG_EXT, VpnConnectionExt::UpdateVpnConfig),
                                     DECLARE_NAPI_FUNCTION(PROTECT_EXT, VpnConnectionExt::Protect),
                                     DECLARE_NAPI_FUNCTION(PROTECT_SYNC_EXT, VpnConnectionExt::ProtectSync),
                                     DECLARE_NAPI_FUNCTION(DESTROY_EXT, VpnConnectionExt::Destroy),

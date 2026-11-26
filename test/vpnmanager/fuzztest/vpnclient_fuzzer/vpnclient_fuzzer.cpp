@@ -191,6 +191,38 @@ void SetUpVpnFuzzTest(const uint8_t *data, size_t size)
     OnRemoteRequest(INetworkVpnServiceIpcCode::COMMAND_SET_UP_VPN, dataParcel);
 }
 
+void UpdateVpnConfigFuzzTest(const uint8_t *data, size_t size)
+{
+    if (!InitGlobalData(data, size)) {
+        return;
+    }
+
+    NetManagerExtAccessToken token;
+    MessageParcel dataParcel;
+    if (!dataParcel.WriteInterfaceToken(NetworkVpnServiceStub::GetDescriptor())) {
+        return;
+    }
+    VpnConfig config;
+    config.vpnId_ = GetStringData();
+    config.addresses_.emplace_back(GetAddressData());
+    config.routes_.emplace_back(GetRouteData());
+    config.mtu_ = GetData<int32_t>();
+    config.isAcceptIPv4_ = GetData<bool>();
+    config.isAcceptIPv6_ = GetData<bool>();
+    config.isLegacy_ = GetData<bool>();
+    config.isBlocking_ = GetData<bool>();
+    config.dnsAddresses_.emplace_back(GetStringData());
+    config.searchDomains_.emplace_back(GetStringData());
+    config.acceptedApplications_.emplace_back(GetStringData());
+    config.refusedApplications_.emplace_back(GetStringData());
+    VpnConfigRawData rawdata;
+    if (!rawdata.SerializeFromVpnConfig(config) || !dataParcel.WriteUint32(rawdata.size) ||
+        !dataParcel.WriteRawData(rawdata.data, rawdata.size) || !dataParcel.WriteUint32(GetData<uint32_t>())) {
+        return;
+    }
+    OnRemoteRequest(INetworkVpnServiceIpcCode::COMMAND_UPDATE_VPN_CONFIG, dataParcel);
+}
+
 void DestroyVpnFuzzTest(const uint8_t *data, size_t size)
 {
     if (!InitGlobalData(data, size)) {
@@ -311,6 +343,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     OHOS::NetManagerStandard::PrepareFuzzTest(data, size);
     OHOS::NetManagerStandard::ProtectFuzzTest(data, size);
     OHOS::NetManagerStandard::SetUpVpnFuzzTest(data, size);
+    OHOS::NetManagerStandard::UpdateVpnConfigFuzzTest(data, size);
     OHOS::NetManagerStandard::DestroyVpnFuzzTest(data, size);
     OHOS::NetManagerStandard::RegisterVpnEventFuzzTest(data, size);
     OHOS::NetManagerStandard::UnregisterVpnEventFuzzTest(data, size);

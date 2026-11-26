@@ -166,6 +166,7 @@ export default namespace vpnExtension {
 
   export interface VpnConnection {
     create(config: VpnConfig): Promise<int>;
+    updateVpnConfig(config: VpnConfig): Promise<int>;
     generateVpnId(): Promise<string>;
     protect(socketFd: int): Promise<void>;
     protectSync(socketFd: int): void;
@@ -195,6 +196,8 @@ export default namespace vpnExtension {
 
     native createSync(config: VpnConfig): int;
 
+    native updateVpnConfigSync(config: VpnConfig): int;
+
     native generateVpnIdSync(): string;
 
     native protectSync(socketFd: int): void;
@@ -207,6 +210,18 @@ export default namespace vpnExtension {
       return new Promise<int>((resolve, reject) => {
         taskpool.execute((): int => {
           return this.createSync(config);
+        }).then((content: Any) => {
+          resolve(content as int);
+        }, (err: Error): void => {
+          reject(err as BusinessError);
+        });
+      });
+    }
+
+    updateVpnConfig(config: VpnConfig): Promise<int> {
+      return new Promise<int>((resolve, reject) => {
+        taskpool.execute((): int => {
+          return this.updateVpnConfigSync(config);
         }).then((content: Any) => {
           resolve(content as int);
         }, (err: Error): void => {

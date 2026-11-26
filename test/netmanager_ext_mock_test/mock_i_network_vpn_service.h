@@ -28,6 +28,7 @@ public:
     MOCK_METHOD(int32_t, Prepare, (bool &isExistVpn, bool &isRun, std::string &pkg), (override));
     MOCK_METHOD(int32_t, SetUpVpn, (const VpnConfigRawData &configData, bool isVpnExtCall, bool isInternalChannel,
                 int &tunFd), (override));
+    MOCK_METHOD(int32_t, UpdateVpnConfig, (const VpnConfigRawData &configData, uint32_t updateMask), (override));
     MOCK_METHOD(int32_t, Protect, (bool isVpnExtCall), (override));
     MOCK_METHOD(int32_t, DestroyVpn, (bool isVpnExtCall), (override));
     MOCK_METHOD(int32_t, RegisterVpnEvent, (const sptr<IVpnEventCallback> &callback), (override));

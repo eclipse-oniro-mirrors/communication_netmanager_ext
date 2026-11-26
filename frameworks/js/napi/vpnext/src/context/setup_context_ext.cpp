@@ -141,14 +141,18 @@ void SetUpContext::ParseParams(napi_value *params, size_t paramsCount)
     SetParseOK(true);
 }
 
-bool SetUpContext::ParseVpnConfig(napi_value *params)
+bool SetUpContext::ParseVpnConfig(napi_value *params, bool allowSysVpn)
 {
 #ifdef SUPPORT_SYSVPN
     if (params == nullptr) {
         NETMGR_EXT_LOG_E("params is nullptr");
         return false;
     }
-    if (NapiUtils::HasNamedProperty(GetEnv(), params[0], VpnConfigUtilsExt::CONFIG_VPN_TYPE)) {
+    if (!allowSysVpn && NapiUtils::HasNamedProperty(GetEnv(), params[0], VpnConfigUtilsExt::CONFIG_VPN_TYPE)) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig does not support system VPN types");
+        return false;
+    }
+    if (allowSysVpn && NapiUtils::HasNamedProperty(GetEnv(), params[0], VpnConfigUtilsExt::CONFIG_VPN_TYPE)) {
         if (!VpnConfigUtilsExt::ParseSysVpnConfig(GetEnv(), params, sysVpnConfig_)) {
             NETMGR_EXT_LOG_E("ParsesysVpnconfig is failed");
             return false;
@@ -174,6 +178,14 @@ bool SetUpContext::ParseVpnConfig(napi_value *params)
     if (vpnConfig_ == nullptr) {
         NETMGR_EXT_LOG_E("vpnConfig is nullptr");
         return false;
+    }
+    if (NapiUtils::HasNamedProperty(GetEnv(), params[0], VpnConfigUtilsExt::CONFIG_VPN_ID)) {
+        if (NapiUtils::GetValueType(GetEnv(),
+            NapiUtils::GetNamedProperty(GetEnv(), params[0], VpnConfigUtilsExt::CONFIG_VPN_ID)) != napi_string) {
+            return false;
+        }
+        vpnConfig_->vpnId_ = NapiUtils::GetStringPropertyUtf8(
+            GetEnv(), params[0], VpnConfigUtilsExt::CONFIG_VPN_ID);
     }
     if (!ParseAddrRouteParams(params[0]) || !ParseChoiceableParams(params[0])) {
         return false;
@@ -419,7 +431,11 @@ bool SetUpContext::ParseChoiceableParams(napi_value config)
 
     GetBoolFromJsOptionItem(GetEnv(), config, CONFIG_ISIPV4ACCEPTED, vpnConfig_->isAcceptIPv4_);
     GetBoolFromJsOptionItem(GetEnv(), config, CONFIG_ISIPV6ACCEPTED, vpnConfig_->isAcceptIPv6_);
-    GetBoolFromJsOptionItem(GetEnv(), config, CONFIG_ISLEGACY, vpnConfig_->isLegacy_);
+    if (NapiUtils::HasNamedProperty(GetEnv(), config, "isInternal")) {
+        GetBoolFromJsOptionItem(GetEnv(), config, "isInternal", vpnConfig_->isLegacy_);
+    } else {
+        GetBoolFromJsOptionItem(GetEnv(), config, CONFIG_ISLEGACY, vpnConfig_->isLegacy_);
+    }
     GetBoolFromJsOptionItem(GetEnv(), config, CONFIG_ISMETERED, vpnConfig_->isMetered_);
     GetBoolFromJsOptionItem(GetEnv(), config, CONFIG_ISBLOCKING, vpnConfig_->isBlocking_);
     GetBoolFromJsOptionItem(GetEnv(), config, CONFIG_IS_LOCAL_NETWORK_ROUTED, vpnConfig_->isLocalNetworkRouted_);

@@ -27,6 +27,9 @@ void PrepareCallback(napi_env env, napi_status status, void *data);
 void ExecSetUp(napi_env env, void *data);
 void SetUpCallback(napi_env env, napi_status status, void *data);
 
+void ExecUpdateVpnConfig(napi_env env, void *data);
+void UpdateVpnConfigCallback(napi_env env, napi_status status, void *data);
+
 void ExecProtect(napi_env env, void *data);
 void ProtectCallback(napi_env env, napi_status status, void *data);
 

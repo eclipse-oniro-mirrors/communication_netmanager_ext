@@ -114,6 +114,14 @@ public:
      */
     int32_t SetUpVpn(sptr<VpnConfig> config,
         int32_t &tunFd, bool isVpnExtCall = false, bool isInternalChannel = false);
+
+    /**
+     * Update an established TUN VPN without replacing its interface file descriptor.
+     *
+     * @param config new VPN network configuration
+     * @return NETMANAGER_EXT_SUCCESS(0) if successful, otherwise an error code
+     */
+    int32_t UpdateVpnConfig(const sptr<VpnConfig> &config, uint32_t updateMask = VPN_CONFIG_UPDATE_ALL);
     /**
      * stop the vpn connection, system will destroy the vpn network.
      *

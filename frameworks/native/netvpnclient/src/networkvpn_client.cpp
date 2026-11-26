@@ -315,6 +315,46 @@ int32_t NetworkVpnClient::SetUpVpn(sptr<VpnConfig> config,
 #endif // SUPPORT_SYSVPN
 }
 
+int32_t NetworkVpnClient::UpdateVpnConfig(const sptr<VpnConfig> &config, uint32_t updateMask)
+{
+    if (config == nullptr || (updateMask & ~VPN_CONFIG_UPDATE_ALL) != 0) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig config or update mask is invalid");
+        return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+    }
+    sptr<INetworkVpnService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig proxy is nullptr");
+        return NETMANAGER_EXT_ERR_OPERATION_FAILED;
+    }
+    VpnConfigRawData rawdata;
+    if (!rawdata.SerializeFromVpnConfig(*config)) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig SerializeFromVpnConfig failed");
+        return NETMANAGER_EXT_ERR_INTERNAL;
+    }
+    int32_t result = proxy->UpdateVpnConfig(rawdata, updateMask);
+    if (result != NETMANAGER_EXT_SUCCESS) {
+        if (result == NETMANAGER_EXT_ERR_PERMISSION_DENIED || result == NETMANAGER_EXT_ERR_NOT_SYSTEM_CALL) {
+            return result;
+        }
+        if (result == NETMANAGER_EXT_ERR_INVALID_PARAMETER || result == NETMANAGER_EXT_ERR_PARAMETER_ERROR) {
+            return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+        }
+        if (result == NETMANAGER_EXT_ERR_OPERATION_FAILED || result == NETMANAGER_EXT_ERR_GET_PROXY_FAIL) {
+            return NETMANAGER_EXT_ERR_OPERATION_FAILED;
+        }
+        return NETMANAGER_EXT_ERR_INTERNAL;
+    }
+    std::unique_lock<std::shared_mutex> lock(clientVpnConfigmutex_);
+    if (clientVpnConfig_.config != nullptr && clientVpnConfig_.config->vpnId_ == config->vpnId_) {
+        auto merged = sptr<VpnConfig>::MakeSptr(*clientVpnConfig_.config);
+        if (merged != nullptr) {
+            MergeVpnConfigForUpdate(*merged, *config, updateMask);
+            clientVpnConfig_.config = merged;
+        }
+    }
+    return NETMANAGER_EXT_SUCCESS;
+}
+
 int32_t NetworkVpnClient::DestroyVpn(bool isVpnExtCall)
 {
     isVpnSetUp_ = false;

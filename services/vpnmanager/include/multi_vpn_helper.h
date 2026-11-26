@@ -51,7 +51,8 @@ public:
     bool StartL2tp();
     void StopL2tp();
     bool IsConnectedStage(const std::string &stage);
-    int32_t CheckAndCompareMultiVpnLocalAddress(const std::string &localAddress);
+    int32_t CheckAndCompareMultiVpnLocalAddress(const std::string &localAddress,
+        const sptr<MultiVpnInfo> &excludedInfo = nullptr);
     int32_t GetDisconnectAddr(const std::string &stage, std::string &addr);
 private:
     MultiVpnHelper();

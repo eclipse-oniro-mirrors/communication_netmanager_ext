@@ -22,6 +22,7 @@ interface OHOS.NetManagerStandard.INetworkVpnService {
     void Prepare([out] boolean isExistVpn, [out] boolean isRun, [out] String pkg);
     void SetUpVpn([in] VpnConfigRawData configData, [in] boolean isVpnExtCall, [in] boolean isInternalChannel,
         [out] FileDescriptor tunFd);
+    void UpdateVpnConfig([in] VpnConfigRawData configData, [in] unsigned int updateMask);
     void Protect([in] boolean isVpnExtCall);
     void DestroyVpn([in] boolean isVpnExtCall);
     void RegisterVpnEvent([in] IVpnEventCallback callbackparam);

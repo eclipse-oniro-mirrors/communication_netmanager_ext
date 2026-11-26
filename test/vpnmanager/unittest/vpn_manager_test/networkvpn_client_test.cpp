@@ -76,6 +76,125 @@ void NetworkVpnClientTest::SetUp() {}
 
 void NetworkVpnClientTest::TearDown() {}
 
+HWTEST_F(NetworkVpnClientTest, UpdateVpnConfigResultMapping001, TestSize.Level1)
+{
+    NetworkVpnClient client;
+    EXPECT_EQ(client.UpdateVpnConfig(nullptr), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
+
+    sptr<VpnConfig> config = new VpnConfig();
+    config->vpnId_ = "update-client-test";
+    EXPECT_EQ(client.UpdateVpnConfig(config, VPN_CONFIG_UPDATE_ALL << 1),
+        NETMANAGER_EXT_ERR_INVALID_PARAMETER);
+    auto mock = sptr<MockINetworkVpnService>::MakeSptr();
+    ASSERT_NE(mock, nullptr);
+    client.networkVpnService_ = mock;
+    client.clientVpnConfig_.config = new VpnConfig(*config);
+
+    const std::vector<std::pair<int32_t, int32_t>> cases = {
+        {NETMANAGER_EXT_SUCCESS, NETMANAGER_EXT_SUCCESS},
+        {NETMANAGER_EXT_ERR_INVALID_PARAMETER, NETMANAGER_EXT_ERR_INVALID_PARAMETER},
+        {NETMANAGER_EXT_ERR_PARAMETER_ERROR, NETMANAGER_EXT_ERR_INVALID_PARAMETER},
+        {NETMANAGER_EXT_ERR_PERMISSION_DENIED, NETMANAGER_EXT_ERR_PERMISSION_DENIED},
+        {NETMANAGER_EXT_ERR_NOT_SYSTEM_CALL, NETMANAGER_EXT_ERR_NOT_SYSTEM_CALL},
+        {NETMANAGER_EXT_ERR_OPERATION_FAILED, NETMANAGER_EXT_ERR_OPERATION_FAILED},
+        {NETMANAGER_EXT_ERR_GET_PROXY_FAIL, NETMANAGER_EXT_ERR_OPERATION_FAILED},
+        {-EIO, NETMANAGER_EXT_ERR_INTERNAL},
+    };
+    for (const auto &[serviceResult, expected] : cases) {
+        EXPECT_CALL(*mock, UpdateVpnConfig(_, _)).WillOnce(Return(serviceResult));
+        EXPECT_EQ(client.UpdateVpnConfig(config), expected);
+    }
+    ASSERT_NE(client.clientVpnConfig_.config, nullptr);
+    EXPECT_EQ(client.clientVpnConfig_.config->vpnId_, config->vpnId_);
+}
+
+HWTEST_F(NetworkVpnClientTest, UpdateVpnConfigPreservesOmittedCachedFields001, TestSize.Level1)
+{
+    NetworkVpnClient client;
+    sptr<VpnConfig> cached = new VpnConfig();
+    cached->vpnId_ = "update-client-test";
+    cached->mtu_ = 1400;
+    cached->dnsAddresses_ = {"10.0.0.53"};
+    cached->isAcceptIPv6_ = true;
+    sptr<VpnConfig> update = new VpnConfig();
+    update->vpnId_ = cached->vpnId_;
+    update->addresses_.push_back(INetAddr());
+    update->mtu_ = 1500;
+    auto mock = sptr<MockINetworkVpnService>::MakeSptr();
+    ASSERT_NE(mock, nullptr);
+    client.networkVpnService_ = mock;
+    client.clientVpnConfig_.config = cached;
+    EXPECT_CALL(*mock, UpdateVpnConfig(_, VPN_CONFIG_UPDATE_MTU)).WillOnce(Return(NETMANAGER_EXT_SUCCESS));
+
+    ASSERT_EQ(client.UpdateVpnConfig(update, VPN_CONFIG_UPDATE_MTU), NETMANAGER_EXT_SUCCESS);
+    ASSERT_NE(client.clientVpnConfig_.config, nullptr);
+    EXPECT_EQ(client.clientVpnConfig_.config->mtu_, 1500);
+    EXPECT_EQ(client.clientVpnConfig_.config->dnsAddresses_, cached->dnsAddresses_);
+    EXPECT_TRUE(client.clientVpnConfig_.config->isAcceptIPv6_);
+    EXPECT_EQ(client.clientVpnConfig_.config->addresses_.size(), 1u);
+}
+
+HWTEST_F(NetworkVpnClientTest, MergeVpnConfigForUpdateCoversOptionalFields001, TestSize.Level1)
+{
+    VpnConfig target;
+    target.mtu_ = 1400;
+    target.dnsAddresses_ = {"10.0.0.53"};
+    target.isAcceptIPv6_ = true;
+    VpnConfig update;
+    update.vpnId_ = "vpn-id";
+    update.routes_.resize(1);
+    update.dnsAddresses_ = {"1.1.1.1"};
+    update.searchDomains_ = {"example.com"};
+    update.mtu_ = 1500;
+    update.isAcceptIPv4_ = false;
+    update.isAcceptIPv6_ = false;
+    update.isLegacy_ = true;
+    update.isBlocking_ = true;
+    update.isLocalNetworkRouted_ = true;
+    update.acceptedApplications_ = {"trusted"};
+    update.refusedApplications_ = {"blocked"};
+
+    MergeVpnConfigForUpdate(target, update, 0);
+    EXPECT_EQ(target.mtu_, 1400);
+    EXPECT_EQ(target.dnsAddresses_.front(), "10.0.0.53");
+    EXPECT_TRUE(target.isAcceptIPv6_);
+    MergeVpnConfigForUpdate(target, update, VPN_CONFIG_UPDATE_ALL);
+    EXPECT_EQ(target.vpnId_, update.vpnId_);
+    EXPECT_EQ(target.routes_.size(), 1u);
+    EXPECT_EQ(target.dnsAddresses_, update.dnsAddresses_);
+    EXPECT_EQ(target.searchDomains_, update.searchDomains_);
+    EXPECT_EQ(target.mtu_, update.mtu_);
+    EXPECT_FALSE(target.isAcceptIPv4_);
+    EXPECT_FALSE(target.isAcceptIPv6_);
+    EXPECT_TRUE(target.isLegacy_);
+    EXPECT_TRUE(target.isBlocking_);
+    EXPECT_TRUE(target.isLocalNetworkRouted_);
+    EXPECT_EQ(target.acceptedApplications_, update.acceptedApplications_);
+    EXPECT_EQ(target.refusedApplications_, update.refusedApplications_);
+}
+
+HWTEST_F(NetworkVpnClientTest, UpdateVpnConfigDoesNotReplaceDifferentCachedVpn001, TestSize.Level1)
+{
+    NetworkVpnClient client;
+    sptr<VpnConfig> cached = new VpnConfig();
+    cached->vpnId_ = "cached-vpn";
+    sptr<VpnConfig> update = new VpnConfig();
+    update->vpnId_ = "other-vpn";
+    auto mock = sptr<MockINetworkVpnService>::MakeSptr();
+    ASSERT_NE(mock, nullptr);
+    client.networkVpnService_ = mock;
+    client.clientVpnConfig_.config = cached;
+    EXPECT_CALL(*mock, UpdateVpnConfig(_, _)).WillOnce(Return(NETMANAGER_EXT_SUCCESS));
+
+    EXPECT_EQ(client.UpdateVpnConfig(update), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(client.clientVpnConfig_.config, cached);
+
+    client.clientVpnConfig_.config = nullptr;
+    EXPECT_CALL(*mock, UpdateVpnConfig(_, _)).WillOnce(Return(NETMANAGER_EXT_SUCCESS));
+    EXPECT_EQ(client.UpdateVpnConfig(update), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(client.clientVpnConfig_.config, nullptr);
+}
+
 namespace {
 int32_t OpenTestTunFd(const char *ifName)
 {

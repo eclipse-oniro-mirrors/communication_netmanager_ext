@@ -110,6 +110,16 @@ pub fn create<'local>(
 }
 
 #[ani_rs::native]
+pub fn update_vpn_config<'local>(
+    env: &AniEnv<'local>,
+    connection_ptr: AniObject<'local>,
+    config: bridge::VpnConfig,
+) -> Result<i32, BusinessError> {
+    let vpn_connection_ptr = get_native_ptr(&env, &connection_ptr.into());
+    VpnExtClient::update_vpn_config(vpn_connection_ptr, config).map_err(convert_to_business_error)
+}
+
+#[ani_rs::native]
 pub fn generate_vpn_id<'local>(
     env: &AniEnv<'local>,
     connection_ptr: AniObject<'local>,

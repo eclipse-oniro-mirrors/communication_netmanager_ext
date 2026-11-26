@@ -68,5 +68,30 @@ int32_t ExtendedVpnCtl::Destroy()
     return NetVpnImpl::Destroy();
 }
 
+int32_t ExtendedVpnCtl::UpdateVpnConfig(const sptr<VpnConfig> &config)
+{
+    if (config == nullptr) {
+        return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+    }
+#ifdef SUPPORT_SYSVPN
+    std::string localAddress = config->addresses_.empty() ? "" : config->addresses_.back().address_;
+    if (multiVpnInfo_ != nullptr) {
+        int32_t checkResult =
+            MultiVpnHelper::GetInstance().CheckAndCompareMultiVpnLocalAddress(localAddress, multiVpnInfo_);
+        if (checkResult != NETMANAGER_EXT_SUCCESS) {
+            NETMGR_EXT_LOG_E("UpdateVpnConfig multi vpn local address conflicts");
+            return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+        }
+    }
+#endif // SUPPORT_SYSVPN
+    int32_t ret = NetVpnImpl::UpdateVpnConfig(config);
+#ifdef SUPPORT_SYSVPN
+    if (ret == NETMANAGER_EXT_SUCCESS && multiVpnInfo_ != nullptr) {
+        multiVpnInfo_->localAddress = config->addresses_.empty() ? "" : config->addresses_.back().address_;
+    }
+#endif // SUPPORT_SYSVPN
+    return ret;
+}
+
 } // namespace NetManagerStandard
 } // namespace OHOS
