@@ -37,6 +37,7 @@ public:
     MOCK_METHOD(int32_t, FactoryResetVpn, (), (override));
     MOCK_METHOD(int32_t, GetSelfAppName, (std::string &selfAppName, std::string &selfBundleName), (override));
     MOCK_METHOD(int32_t, StartVpnExtensionAbility, (const AAFwk::Want &want), (override));
+    MOCK_METHOD(int32_t, ConnectToVpnExtension, (const AAFwk::Want &want), (override));
     MOCK_METHOD(int32_t, StopVpnExtensionAbility, (const AAFwk::Want &want), (override));
     MOCK_METHOD(int32_t, RequestVpnPermission,
                 (int32_t uid, const std::string &bundleName, const std::string &abilityName, bool &isAuthorized),

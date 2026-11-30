@@ -26,6 +26,7 @@
 #include <unistd.h>
 #include <string>
 #include <fstream>
+#include <limits>
 #include <thread>
 
 #include "ipc_skeleton.h"
@@ -91,6 +92,9 @@ constexpr const char *const PARAM_VPN_TRACE_KEY = "VPN_TRACE_LIST";
 constexpr const char* const PERMISSION_MANAGE_EDM_POLICY = "ohos.permission.MANAGE_EDM_POLICY";
 constexpr const char *INNER_CHL_NAME = "inner-chl";
 constexpr const char *VPN_DIALOG_BUNDLENAME = "com.huawei.hmos.vpndialog";
+constexpr const char *OHOS_VPN_DIALOG_BUNDLENAME = "com.ohos.vpndialog";
+constexpr const char *VPN_EXT_KEEPALIVE_PARAM = "systemProxyKeepalive";
+constexpr const char *EDM_VPN_DISABLE_PARAM = "persist.edm.vpn_disable";
 NetworkVpnService::NetworkVpnService() : SystemAbility(COMM_VPN_MANAGER_SYS_ABILITY_ID, true) {}
 NetworkVpnService::~NetworkVpnService()
 {
@@ -708,7 +712,7 @@ bool NetworkVpnService::IsDistributedModemSharingVpn()
 int32_t NetworkVpnService::IsSetUpReady(const std::string &vpnId, std::string &vpnBundleName,
     int32_t &userId, std::vector<int32_t> &activeUserIds)
 {
-    if (OHOS::system::GetBoolParameter("persist.edm.vpn_disable", false)) {
+    if (OHOS::system::GetBoolParameter(EDM_VPN_DISABLE_PARAM, false)) {
         NETMGR_EXT_LOG_E("persist.edm.vpn_disable disallowed setting up vpn");
         return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
     }
@@ -842,7 +846,7 @@ void NetworkVpnService::HandleVpnHapObserverRegistration(const std::string& bund
 {
     if (!bundleName.empty()) {
         std::vector<std::string> list = {bundleName, bundleName + VPN_EXTENSION_LABEL};
-        sptr<VpnHapObserver> vpnHapObserver = new VpnHapObserver(*this, bundleName);
+        sptr<VpnHapObserver> vpnHapObserver = new VpnHapObserver(*this, bundleName, IPCSkeleton::GetCallingUid());
         Singleton<AppExecFwk::AppMgrClient>::GetInstance().RegisterApplicationStateObserver(vpnHapObserver, list);
     }
 }
@@ -1041,6 +1045,8 @@ void NetworkVpnService::SetUpVpnExt(std::string &vpnBundleName,
 {
     vpnObj->SetCallingUid(IPCSkeleton::GetCallingUid());
     vpnObj->SetCallingPid(IPCSkeleton::GetCallingPid());
+    NETMGR_EXT_LOG_I("SetUpVpnExt creator uid: %{public}d, pid: %{public}d, vpnId: %{public}s",
+        vpnObj->GetCallingUid(), vpnObj->GetCallingPid(), config.vpnId_.c_str());
     HandleVpnHapObserverRegistration(vpnBundleName);
     std::unique_lock<ffrt::shared_mutex> lock(netVpnMutex_);
 #ifdef SUPPORT_SYSVPN
@@ -1226,6 +1232,15 @@ void NetworkVpnService::ReportVpnTrace(std::vector<VpnTrace> &traceList)
 
 int32_t NetworkVpnService::DestroyVpn(bool isVpnExtCall)
 {
+    int32_t ret = DestroyVpnInternal();
+    if (ret == NETMANAGER_EXT_SUCCESS) {
+        StopIdleKeepaliveVpnExtensions();
+    }
+    return ret;
+}
+
+int32_t NetworkVpnService::DestroyVpnInternal()
+{
     NETMGR_EXT_LOG_I("DestroyVpn in");
     std::string vpnBundleName = GetBundleName();
     std::vector<VpnTrace> traceList;
@@ -1321,6 +1336,8 @@ int32_t NetworkVpnService::InitMultiVpnInfo(const std::string &vpnId, int32_t vp
     }
     vpnObj->multiVpnInfo_->bundleName = vpnBundleName;
     vpnObj->multiVpnInfo_->userId = userId;
+    vpnObj->SetCallingUid(IPCSkeleton::GetCallingUid());
+    vpnObj->SetCallingPid(IPCSkeleton::GetCallingPid());
     return NETMANAGER_EXT_SUCCESS;
 }
 
@@ -1371,6 +1388,7 @@ int32_t NetworkVpnService::DestroyVpn(const std::string &vpnId)
     traceList.push_back(CreateVpnTrace(vpnBundleName, OPERATOR_DESTORY_VPN_SUCCESS,
         VPN_CONNECT_CODE_SUCCESS, vpnConfig));
     ReportVpnTrace(traceList);
+    StopIdleKeepaliveVpnExtensions();
     return NETMANAGER_EXT_SUCCESS;
 }
 
@@ -1437,6 +1455,24 @@ void NetworkVpnService::DestroyMultiVpnByUserId(int32_t userId, const std::strin
     return;
 }
 // LCOV_EXCL_STOP
+
+void NetworkVpnService::DestroyMultiVpnByCreator(int32_t uid, int32_t pid)
+{
+    if (uid < 0 || pid <= 0) {
+        return;
+    }
+    for (auto it = vpnObjMap_.begin(); it != vpnObjMap_.end();) {
+        std::shared_ptr<NetVpnImpl> vpnObj = it->second;
+        if (vpnObj != nullptr && vpnObj->GetCallingUid() == uid && vpnObj->GetCallingPid() == pid) {
+            NETMGR_EXT_LOG_I("DestroyMultiVpnByCreator uid:%{public}d pid:%{public}d vpnId:%{public}s",
+                uid, pid, it->first.c_str());
+            it = vpnObjMap_.erase(it);
+            DestroyMultiVpn(vpnObj, false);
+        } else {
+            ++it;
+        }
+    }
+}
 
 void NetworkVpnService::TryDestroyInnerChannel()
 {
@@ -1535,10 +1571,11 @@ int32_t NetworkVpnService::SetUpSysVpn(const sptr<SysVpnConfig> &config, bool is
     NETMGR_EXT_LOG_I("SystemVpn SetUp");
     ret = vpnObj->SetUp();
     if (ret == NETMANAGER_EXT_SUCCESS && !isVpnExtCall) {
-        vpnObj->SetCallingUid(IPCSkeleton::GetCallingUid());
-        vpnObj->SetCallingPid(IPCSkeleton::GetCallingPid());
         hasOpenedVpnUid_ = IPCSkeleton::GetCallingUid();
         vpnObj_ = vpnObj;
+    }
+    if (ret == NETMANAGER_EXT_SUCCESS && isVpnExtCall) {
+        HandleVpnHapObserverRegistration(vpnBundleName);
     }
     connectingObj_ = vpnObj;
     return ret;
@@ -1928,6 +1965,16 @@ int32_t NetworkVpnService::GetConnectedSysVpnConfig(sptr<SysVpnConfig> &config)
 // LCOV_EXCL_START
 int32_t NetworkVpnService::NotifyConnectStage(const std::string &stage, const int32_t result)
 {
+    int32_t ret = NotifyConnectStageInternal(stage, result);
+    if (ret == NETMANAGER_EXT_SUCCESS &&
+        (stage.find(DISCONNECT_TAG) != std::string::npos || result != NETMANAGER_EXT_SUCCESS)) {
+        StopIdleKeepaliveVpnExtensions();
+    }
+    return ret;
+}
+
+int32_t NetworkVpnService::NotifyConnectStageInternal(const std::string &stage, int32_t result)
+{
     uint32_t callingUid = static_cast<uint32_t>(IPCSkeleton::GetCallingUid());
     if (!IsSelfCall() && (callingUid != UID_NET_SYS_NATIVE)) {
         NETMGR_EXT_LOG_E("NotifyConnectStage failed, invalid callingUid");
@@ -2007,7 +2054,7 @@ int32_t NetworkVpnService::UnregisterMultiVpnEvent(const sptr<IVpnEventCallback>
 }
 
 int32_t NetworkVpnService::RemoteUnregisterMultiVpnEvent(const sptr<IVpnEventCallback> &callback,
-    int32_t &userId, std::string &bundleName)
+    sptr<MultiVpnEventCallback> &callbackInfo)
 {
     if (callback == nullptr) {
         NETMGR_EXT_LOG_E("RemoteUnregisterMultiVpnEvent callback is null");
@@ -2023,8 +2070,7 @@ int32_t NetworkVpnService::RemoteUnregisterMultiVpnEvent(const sptr<IVpnEventCal
     std::unique_lock<ffrt::shared_mutex> lock(multiVpnEventCallbacksMutex_);
     for (auto iter = multiVpnEventCallbacks_.begin(); iter != multiVpnEventCallbacks_.end(); ++iter) {
         if (((*iter)->callback)->AsObject().GetRefPtr() == callback->AsObject().GetRefPtr()) {
-            userId = (*iter)->userId;
-            bundleName = (*iter)->bundleName;
+            callbackInfo = *iter;
             RemoveClientDeathRecipient(callback);
             multiVpnEventCallbacks_.erase(iter);
             NETMGR_EXT_LOG_I("Unregister multi vpn event successfully.");
@@ -2184,6 +2230,8 @@ int32_t NetworkVpnService::SyncRegisterMultiVpnEvent(const sptr<IVpnEventCallbac
     // LCOV_EXCL_STOP
     sptr<MultiVpnEventCallback> multiVpnEventCallback = sptr<MultiVpnEventCallback>::MakeSptr();
     multiVpnEventCallback->userId = userId;
+    multiVpnEventCallback->callingUid = uid;
+    multiVpnEventCallback->callingPid = IPCSkeleton::GetCallingPid();
     multiVpnEventCallback->bundleName = vpnBundleName;
     multiVpnEventCallback->callback = callback;
     multiVpnEventCallbacks_.push_back(multiVpnEventCallback);
@@ -2243,6 +2291,8 @@ int32_t NetworkVpnService::SyncRegisterVpnEvent(const sptr<IVpnEventCallback> ca
     }
     // LCOV_EXCL_STOP
     vpnEventCallbacks_.push_back(callback);
+    vpnEventCallbackOwners_[callback->AsObject().GetRefPtr()] = {
+        IPCSkeleton::GetCallingUid(), IPCSkeleton::GetCallingPid()};
     NETMGR_EXT_LOG_I("Register vpn event callback successfully");
     return NETMANAGER_EXT_SUCCESS;
 }
@@ -2259,6 +2309,7 @@ int32_t NetworkVpnService::SyncUnregisterVpnEvent(const sptr<IVpnEventCallback> 
     for (auto iter = vpnEventCallbacks_.begin(); iter != vpnEventCallbacks_.end(); ++iter) {
         if (callback->AsObject().GetRefPtr() == (*iter)->AsObject().GetRefPtr()) {
             RemoveClientDeathRecipient(callback);
+            vpnEventCallbackOwners_.erase(callback->AsObject().GetRefPtr());
             vpnEventCallbacks_.erase(iter);
             NETMGR_EXT_LOG_I("Unregister vpn event successfully.");
             return NETMANAGER_EXT_SUCCESS;
@@ -2497,14 +2548,15 @@ void NetworkVpnService::ReceiveMessage::OnReceiveEvent(const EventFwk::CommonEve
 }
 // LCOV_EXCL_STOP
 
-int32_t NetworkVpnService::RegisterBundleName(const std::string &bundleName, const std::string &abilityName)
+int32_t NetworkVpnService::RegisterBundleName(
+    const std::string &bundleName, const std::string &abilityName, int32_t uid, bool keepalive)
 {
     if (bundleName.empty() || abilityName.empty()) {
         return NETMANAGER_EXT_ERR_PARAMETER_ERROR;
     }
 
     std::vector<std::string> list = {bundleName, bundleName + VPN_EXTENSION_LABEL};
-    sptr<VpnHapObserver> vpnHapObserver = new VpnHapObserver(*this, bundleName, abilityName);
+    sptr<VpnHapObserver> vpnHapObserver = new VpnHapObserver(*this, bundleName, abilityName, uid, keepalive);
     auto regRet =
         Singleton<AppExecFwk::AppMgrClient>::GetInstance().RegisterApplicationStateObserver(vpnHapObserver, list);
     NETMGR_EXT_LOG_I("RegisterBundleName RegisterApplicationStateObserver ret = %{public}d", regRet);
@@ -2577,6 +2629,56 @@ int32_t NetworkVpnService::GetSelfAppName(std::string &selfAppName, std::string 
     return GetAppNameByUid(uid, selfAppName, selfBundleName);
 }
 
+int32_t NetworkVpnService::CheckVpnExtensionCaller(const AAFwk::Want &want, int32_t &uid, int32_t &pid)
+{
+    const VpnExtensionStartContext caller = {
+        IPCSkeleton::GetCallingUid(),
+        IPCSkeleton::GetCallingPid(),
+        NetManagerPermission::IsSystemCaller(),
+        [] { return OHOS::system::GetBoolParameter(EDM_VPN_DISABLE_PARAM, false); },
+    };
+    return CheckVpnExtensionCaller(want, uid, pid, caller, [this](int32_t appUid, std::string &bundleName) {
+        std::string appName;
+        return GetAppNameByUid(appUid, appName, bundleName) == NETMANAGER_EXT_SUCCESS;
+    });
+}
+
+int32_t NetworkVpnService::CheckVpnExtensionCaller(const AAFwk::Want &want, int32_t &uid, int32_t &pid,
+    const VpnExtensionStartContext &caller, const std::function<bool(int32_t, std::string &)> &getBundleName)
+{
+    const bool keepalive = want.GetBoolParam(VPN_EXT_KEEPALIVE_PARAM, false);
+    uid = caller.uid;
+    pid = caller.pid;
+    // check if uid is vpnDialog
+    if (caller.isSystemCaller) {
+        uid = want.GetIntParam("callingUid", -1);
+        pid = want.GetIntParam("callingPid", -1);
+    }
+    if (uid == -1 || pid == -1) {
+        NETMGR_EXT_LOG_E("Failed to get caller uid or pid");
+        return NETMANAGER_EXT_ERR_INTERNAL;
+    }
+    if (keepalive && (uid != caller.uid || pid != caller.pid)) {
+        std::string callerBundleName;
+        if (!getBundleName(caller.uid, callerBundleName) ||
+            (callerBundleName != VPN_DIALOG_BUNDLENAME && callerBundleName != OHOS_VPN_DIALOG_BUNDLENAME)) {
+            return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
+        }
+    }
+    std::string bundleName;
+    if (!getBundleName(uid, bundleName) || bundleName != want.GetElement().GetBundleName()) {
+        NETMGR_EXT_LOG_I("StartVpnExtensionAbility not allowed to start ability with different bundle name");
+        return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
+    }
+    if (!CheckVpnExtPermission(caller.uid, bundleName)) {
+        return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
+    }
+    if (keepalive && caller.isVpnDisabled()) {
+        return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
+    }
+    return NETMANAGER_EXT_SUCCESS;
+}
+
 int32_t NetworkVpnService::StartVpnExtensionAbility(const AAFwk::Want &want)
 {
     auto abilityManager = OHOS::AAFwk::AbilityManagerClient::GetInstance();
@@ -2585,32 +2687,25 @@ int32_t NetworkVpnService::StartVpnExtensionAbility(const AAFwk::Want &want)
         NETMGR_EXT_LOG_E("AbilityManagerClient is nullptr");
         return NETMANAGER_EXT_ERR_INTERNAL;
     }
-    int32_t uid = IPCSkeleton::GetCallingUid();
-    int32_t pid = IPCSkeleton::GetCallingPid();
-    // check if uid is vpnDialog
-    if (NetManagerPermission::IsSystemCaller()) {
-        uid = want.GetIntParam("callingUid", -1);
-        pid = want.GetIntParam("callingPid", -1);
-    }
-    if (uid == -1 || pid == -1) {
-        NETMGR_EXT_LOG_E("Failed to get caller uid or pid");
-        return NETMANAGER_EXT_ERR_INTERNAL;
-    }
-    if (!IsWantBundleNameValid(want, uid)) {
-        NETMGR_EXT_LOG_I("StartVpnExtensionAbility not allowed to start ability with different bundle name");
-        return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
+    int32_t uid = -1;
+    int32_t pid = -1;
+    int32_t result = CheckVpnExtensionCaller(want, uid, pid);
+    if (result != NETMANAGER_EXT_SUCCESS) {
+        return result;
     }
     auto vpnBundleName = want.GetElement().GetBundleName();
     auto vpnAbilityName = want.GetElement().GetAbilityName();
-    if (!CheckVpnExtPermission(vpnBundleName)) {
-        return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
+    VpnExtLifecycleGuard lifecycle(*this, uid);
+    if (!lifecycle) {
+        return NETMANAGER_EXT_ERR_OPERATION_FAILED;
     }
+    bool keepalive = want.GetBoolParam(VPN_EXT_KEEPALIVE_PARAM, false);
     std::shared_lock<std::shared_mutex> allowConnectVpnBundleNameLock(allowConnectVpnBundleNameMutex_);
-    if (allowConnectVpnBundleName_.find(vpnBundleName) != allowConnectVpnBundleName_.end()) {
+    if (keepalive || allowConnectVpnBundleName_.find(vpnBundleName) != allowConnectVpnBundleName_.end()) {
         auto abilityConnection =
             sptr<VpnAbilityConnect>::MakeSptr(shared_from_this(), vpnBundleName, vpnAbilityName, uid);
-        auto ret = abilityManager->ConnectAbilityWithExtensionType(want,
-            abilityConnection, nullptr, AAFwk::DEFAULT_INVAL_VALUE, AppExecFwk::ExtensionAbilityType::VPN);
+        auto ret = abilityManager->ConnectAbilityWithExtensionType(
+            want, abilityConnection, nullptr, AAFwk::DEFAULT_INVAL_VALUE, AppExecFwk::ExtensionAbilityType::VPN);
         if (ret != ERR_OK) {
             NETMGR_EXT_LOG_E("ConnectAbilityWithExtensionType failed");
             return NETMANAGER_EXT_ERR_INTERNAL;
@@ -2619,17 +2714,207 @@ int32_t NetworkVpnService::StartVpnExtensionAbility(const AAFwk::Want &want)
     allowConnectVpnBundleNameLock.unlock();
     // LCOV_EXCL_STOP
     std::unique_lock<ffrt::shared_mutex> lock(vpnPidMapMutex_);
-    setVpnPidMap_.emplace(uid, pid);
+    setVpnPidMap_[uid] = pid;
     lock.unlock();
     NETMGR_EXT_LOG_I("SetSelfVpnPid uid: %{public}d, pid: %{public}d", uid, pid);
     auto err = abilityManager->StartExtensionAbility(
         want, nullptr, AAFwk::DEFAULT_INVAL_VALUE, AppExecFwk::ExtensionAbilityType::VPN);
     NETMANAGER_EXT_LOGI("execute StartVpnExtensionAbility result: %{public}d", err);
     if (err == 0) {
-        int32_t rst = RegisterBundleName(vpnBundleName, vpnAbilityName);
+        int32_t rst = RegisterBundleName(vpnBundleName, vpnAbilityName, uid, keepalive);
         NETMANAGER_EXT_LOGI("VPN RegisterBundleName result = %{public}d", rst);
+        std::unique_lock<ffrt::shared_mutex> vpnLock(netVpnMutex_);
+        UpdateVpnExtKeepaliveLocked(uid, keepalive, vpnBundleName, vpnAbilityName);
     }
     return err;
+}
+
+int32_t NetworkVpnService::ConnectToVpnExtension(const AAFwk::Want &want)
+{
+    int32_t uid = IPCSkeleton::GetCallingUid();
+    int32_t pid = IPCSkeleton::GetCallingPid();
+    std::string bundleName = want.GetElement().GetBundleName();
+    if (!IsWantBundleNameValid(want, uid) || !CheckVpnExtPermission(bundleName)) {
+        NETMGR_EXT_LOG_E("ConnectToVpnExtension permission denied, uid: %{public}d", uid);
+        return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
+    }
+    if (OHOS::system::GetBoolParameter(EDM_VPN_DISABLE_PARAM, false)) {
+        return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
+    }
+    return RestoreKeepaliveMainProcess(uid, pid, bundleName, want.GetElement().GetAbilityName());
+}
+
+bool NetworkVpnService::IsVpnExtensionRunning(int32_t uid, const std::string &bundleName,
+    const std::string &abilityName, int32_t excludePid)
+{
+    auto abilityManager = AAFwk::AbilityManagerClient::GetInstance();
+    std::vector<AAFwk::ExtensionRunningInfo> infos;
+    if (abilityManager == nullptr ||
+        abilityManager->GetExtensionRunningInfos(std::numeric_limits<int>::max(), infos) != ERR_OK) {
+        return false;
+    }
+    return std::any_of(infos.begin(), infos.end(), [uid, excludePid, &bundleName, &abilityName](const auto &info) {
+        return info.uid == uid && info.pid != excludePid && info.type == AppExecFwk::ExtensionAbilityType::VPN &&
+            info.extension.GetBundleName() == bundleName && info.extension.GetAbilityName() == abilityName;
+    });
+}
+
+int32_t NetworkVpnService::RestoreKeepaliveMainProcess(int32_t uid, int32_t pid, const std::string &bundleName,
+    const std::string &abilityName)
+{
+    VpnExtLifecycleGuard lifecycle(*this, uid);
+    if (!lifecycle) {
+        return NETMANAGER_EXT_ERR_OPERATION_FAILED;
+    }
+    VpnExtKeepaliveInfo info;
+    if (!GetVpnExtKeepaliveInfo(uid, info) || info.bundleName != bundleName || info.abilityName != abilityName ||
+        !IsVpnExtensionRunning(uid, bundleName, abilityName, pid)) {
+        NETMGR_EXT_LOG_E("RestoreKeepaliveMainProcess no keepalive vpn extension, uid: %{public}d", uid);
+        return NETMANAGER_EXT_ERR_OPERATION_FAILED;
+    }
+    std::unique_lock<ffrt::shared_mutex> lock(vpnPidMapMutex_);
+    setVpnPidMap_[uid] = pid;
+    lock.unlock();
+    NETMGR_EXT_LOG_I("RestoreKeepaliveMainProcess uid: %{public}d, pid: %{public}d", uid, pid);
+    return NETMANAGER_EXT_SUCCESS;
+}
+
+void NetworkVpnService::UpdateVpnExtKeepaliveLocked(int32_t uid, bool keepalive, const std::string &bundleName,
+    const std::string &abilityName)
+{
+    if (keepalive) {
+        vpnExtKeepaliveMap_[uid] = {bundleName, abilityName};
+    } else if (vpnExtKeepaliveMap_.erase(uid) == 0) {
+        return;
+    }
+    NETMGR_EXT_LOG_I("UpdateVpnExtKeepalive uid: %{public}d, keepalive: %{public}d", uid, keepalive);
+}
+
+bool NetworkVpnService::GetVpnExtKeepaliveLocked(int32_t uid, VpnExtKeepaliveInfo &info)
+{
+    auto it = vpnExtKeepaliveMap_.find(uid);
+    if (it == vpnExtKeepaliveMap_.end()) {
+        return false;
+    }
+    info = it->second;
+    return true;
+}
+
+bool NetworkVpnService::GetVpnExtKeepaliveInfo(int32_t uid, VpnExtKeepaliveInfo &info, bool requireIdle)
+{
+    std::shared_lock<ffrt::shared_mutex> lock(netVpnMutex_);
+    return GetVpnExtKeepaliveLocked(uid, info) && (!requireIdle || NeedStopKeepaliveVpnExtLocked(uid));
+}
+
+bool NetworkVpnService::NeedStopKeepaliveVpnExtLocked(int32_t uid)
+{
+    {
+        std::shared_lock<ffrt::shared_mutex> pidLock(vpnPidMapMutex_);
+        if (setVpnPidMap_.find(uid) != setVpnPidMap_.end()) {
+            return false;
+        }
+    }
+    if (vpnObj_ != nullptr && vpnObj_->GetCallingUid() == uid) {
+        return false;
+    }
+#ifdef SUPPORT_SYSVPN
+    for (const auto &entry : vpnObjMap_) {
+        const auto &vpnObj = entry.second;
+        if (vpnObj != nullptr && (vpnObj->GetCallingUid() == uid ||
+            (vpnObj->multiVpnInfo_ != nullptr && vpnObj->multiVpnInfo_->callingUid == uid))) {
+            return false;
+        }
+    }
+#endif // SUPPORT_SYSVPN
+    return true;
+}
+
+void NetworkVpnService::StopKeepaliveVpnExtIfIdle(int32_t uid)
+{
+    VpnExtLifecycleGuard lifecycle(*this, uid, true);
+    if (!lifecycle) {
+        return;
+    }
+    VpnExtKeepaliveInfo info;
+    if (!GetVpnExtKeepaliveInfo(uid, info, true)) {
+        return;
+    }
+    int32_t ret = StopVpnExtensionAbility(info.bundleName, info.abilityName);
+    if (ret == NETMANAGER_EXT_SUCCESS) {
+        std::unique_lock<ffrt::shared_mutex> lock(netVpnMutex_);
+        UpdateVpnExtKeepaliveLocked(uid, false, "", "");
+    }
+    NETMGR_EXT_LOG_I("stop idle keepalive vpn extension, uid: %{public}d, ret: %{public}d", uid, ret);
+}
+
+void NetworkVpnService::ClearDiedVpnExtKeepalive(int32_t uid, int32_t pid)
+{
+    VpnExtLifecycleGuard lifecycle(*this, uid, false, pid);
+    if (!lifecycle) {
+        return;
+    }
+    VpnExtKeepaliveInfo info;
+    if (!GetVpnExtKeepaliveInfo(uid, info)) {
+        return;
+    }
+    if (IsVpnExtensionRunning(uid, info.bundleName, info.abilityName, pid)) {
+        NETMGR_EXT_LOG_I("keepalive vpn extension restarted, keep record, uid: %{public}d", uid);
+        return;
+    }
+    std::unique_lock<ffrt::shared_mutex> lock(netVpnMutex_);
+    UpdateVpnExtKeepaliveLocked(uid, false, "", "");
+}
+
+bool NetworkVpnService::BeginVpnExtLifecycleOperation(int32_t uid, bool checkIdle, int32_t diedPid)
+{
+    std::lock_guard<std::mutex> lock(vpnExtLifecycleMutex_);
+    if (vpnExtLifecycleOperations_.insert(uid).second) {
+        return true;
+    }
+    // Defer cleanup to avoid blocking callbacks on an in-flight ability manager request.
+    if (checkIdle) {
+        vpnExtPendingIdleChecks_.insert(uid);
+    }
+    if (diedPid > 0) {
+        vpnExtPendingDeaths_[uid].insert(diedPid);
+    }
+    return false;
+}
+
+void NetworkVpnService::EndVpnExtLifecycleOperation(int32_t uid)
+{
+    std::set<int32_t> diedPids;
+    bool checkIdle = false;
+    {
+        std::lock_guard<std::mutex> lock(vpnExtLifecycleMutex_);
+        vpnExtLifecycleOperations_.erase(uid);
+        checkIdle = vpnExtPendingIdleChecks_.erase(uid) != 0;
+        auto it = vpnExtPendingDeaths_.find(uid);
+        if (it != vpnExtPendingDeaths_.end()) {
+            diedPids = std::move(it->second);
+            vpnExtPendingDeaths_.erase(it);
+        }
+    }
+    for (int32_t pid : diedPids) {
+        ClearDiedVpnExtKeepalive(uid, pid);
+    }
+    if (checkIdle) {
+        StopKeepaliveVpnExtIfIdle(uid);
+    }
+}
+
+void NetworkVpnService::StopIdleKeepaliveVpnExtensions()
+{
+    std::vector<int32_t> uids;
+    {
+        std::shared_lock<ffrt::shared_mutex> lock(netVpnMutex_);
+        for (const auto &[uid, info] : vpnExtKeepaliveMap_) {
+            uids.push_back(uid);
+        }
+    }
+    for (int32_t uid : uids) {
+        StopKeepaliveVpnExtIfIdle(uid);
+    }
 }
 
 int32_t NetworkVpnService::StopVpnExtensionAbility(const AAFwk::Want &want)
@@ -2813,42 +3098,94 @@ std::set<std::string> NetworkVpnService::GetCurrentVpnAbilityName()
     return currentVpnAbilityName_;
 }
 
-void NetworkVpnService::ClearCurrentVpnUserInfo(int32_t uid, bool fromSetupVpn)
+bool NetworkVpnService::IsVpnCreatorLocked(int32_t uid, int32_t pid)
+{
+    if (uid < 0 || pid <= 0) {
+        return false;
+    }
+    if (pid == currSetUpVpnPid_) {
+        return true;
+    }
+#ifdef SUPPORT_SYSVPN
+    for (const auto &entry : vpnObjMap_) {
+        if (entry.second != nullptr && entry.second->GetCallingUid() == uid && entry.second->GetCallingPid() == pid) {
+            return true;
+        }
+    }
+#endif // SUPPORT_SYSVPN
+    return false;
+}
+
+void NetworkVpnService::ClearCurrentVpnUserInfo(int32_t uid, int32_t pid, bool fromSetupVpn)
 {
     std::lock_guard<std::mutex> autoLock(vpnNameMutex_);
     currentVpnBundleName_ = "";
     currentVpnAbilityName_.clear();
     std::unique_lock<ffrt::shared_mutex> lock(vpnPidMapMutex_);
-    NETMGR_EXT_LOG_I("ClearCurrentVpnUserInfo clear %{public}d, fromSetupVpn %{public}d", uid, fromSetupVpn);
-    if (fromSetupVpn) {
-        setVpnPidMap_.erase(uid);
+    NETMGR_EXT_LOG_I("ClearCurrentVpnUserInfo clear %{public}d, pid %{public}d, fromSetupVpn %{public}d",
+        uid, pid, fromSetupVpn);
+    auto it = setVpnPidMap_.find(uid);
+    if (fromSetupVpn && it != setVpnPidMap_.end() && it->second == pid) {
+        setVpnPidMap_.erase(it);
     }
 }
 
 void NetworkVpnService::VpnHapObserver::OnProcessDied(const AppExecFwk::ProcessData &processData)
 {
-    std::unique_lock<ffrt::shared_mutex> lock(vpnService_.netVpnMutex_);
-    auto extensionBundleName = bundleName_;
-    std::set<std::string> extensionAbilityName;
-    if (hasAbilityName_) {
-        extensionAbilityName.emplace(abilityName_);
-    } else {
-        extensionAbilityName = vpnService_.GetCurrentVpnAbilityName();
+    if (processData.uid != uid_) {
+        return;
     }
     NETMGR_EXT_LOG_I("vpn OnProcessDied %{public}d, %{public}d, processType: %{public}d, extType: %{public}d",
         processData.uid, processData.pid, static_cast<int32_t>(processData.processType),
         static_cast<int32_t>(processData.extensionType));
+    bool isVpnExt = processData.extensionType == AppExecFwk::ExtensionAbilityType::VPN;
+    if (isVpnExt) {
+        vpnService_.ClearDiedVpnExtKeepalive(processData.uid, processData.pid);
+    }
+    std::unique_lock<ffrt::shared_mutex> lock(vpnService_.netVpnMutex_);
     bool isMainProc = false;
     bool isCurrentVpnPid = vpnService_.IsCurrentVpnPid(processData.uid, processData.pid, isMainProc,
         processData.processType, processData.extensionType);
-    if (!isCurrentVpnPid) {
+    bool isVpnCreator = vpnService_.IsVpnCreatorLocked(processData.uid, processData.pid);
+    VpnExtKeepaliveInfo keepaliveInfo;
+    bool hasKeepalive = vpnService_.GetVpnExtKeepaliveLocked(processData.uid, keepaliveInfo);
+    if (hasKeepalive) {
+        needsKeepaliveExitCleanup_ = true;
+    }
+    if (!isCurrentVpnPid && !isVpnCreator) {
         NETMGR_EXT_LOG_I("OnProcessDied not vpn uid and pid");
+        // An idle managed extension has no creator PID after its main process exits.
+        bool unregister = isVpnExt && needsKeepaliveExitCleanup_ &&
+            (!hasKeepalive || vpnService_.NeedStopKeepaliveVpnExtLocked(processData.uid));
+        lock.unlock();
+        if (unregister) {
+            vpnService_.UnregVpnHpObserver(this);
+        }
         return;
     }
+    bool isKeepalive = !isVpnExt && hasKeepalive;
+    if (!isVpnCreator && isKeepalive) {
+        lock.unlock();
+        OnMainProcessDied(processData);
+        return;
+    }
+    NETMGR_EXT_LOG_I("OnProcessDied destroy vpn, pid:%{public}d keepalive:%{public}d", processData.pid, isKeepalive);
+    DestroyVpnOnProcessDied(processData, isMainProc, isKeepalive);
+    vpnService_.UnregVpnHpObserver(this);
+    // at present, any observer without abilityname is created by setUpVpn()
+    vpnService_.ClearCurrentVpnUserInfo(processData.uid, processData.pid, isMainProc);
+    lock.unlock();
+    vpnService_.StopKeepaliveVpnExtIfIdle(processData.uid);
+}
+
+void NetworkVpnService::VpnHapObserver::DestroyVpnOnProcessDied(const AppExecFwk::ProcessData &processData,
+    bool isMainProc, bool isKeepalive)
+{
     std::vector<VpnTrace> vpnTraceList;
-    vpnTraceList.push_back(vpnService_.CreateVpnTrace(extensionBundleName,
+    vpnTraceList.push_back(vpnService_.CreateVpnTrace(bundleName_,
         OPERATOR_DESTORY_VPN_START, VPN_CONNECT_CODE_SUCCESS));
-    if (processData.pid == vpnService_.currSetUpVpnPid_ || processData.uid == vpnService_.hasOpenedVpnUid_) {
+    if (processData.pid == vpnService_.currSetUpVpnPid_ ||
+        (!isKeepalive && processData.uid == vpnService_.hasOpenedVpnUid_)) {
         vpnService_.CloseHeldVpnFdOfVpn(vpnService_.vpnObj_);
         if ((vpnService_.vpnObj_ != nullptr) && (vpnService_.vpnObj_->Destroy() != NETMANAGER_EXT_SUCCESS)) {
             NETMGR_EXT_LOG_E("destroy vpn failed");
@@ -2856,28 +3193,63 @@ void NetworkVpnService::VpnHapObserver::OnProcessDied(const AppExecFwk::ProcessD
         vpnService_.vpnObj_ = nullptr;
         vpnService_.currSetUpVpnPid_ = 0;
         vpnService_.hasOpenedVpnUid_ = 0;
-    } else {
+    } else if (isMainProc && !isKeepalive) {
 #ifdef SUPPORT_SYSVPN
         NETMGR_EXT_LOG_E("destroy multivpn");
         vpnService_.DestroyMultiVpn(processData.uid);
 #endif // SUPPORT_SYSVPN
     }
-    if (isMainProc) {
-        for (const auto &name : extensionAbilityName) {
-            auto res = vpnService_.StopVpnExtensionAbility(extensionBundleName, name);
-            NETMGR_EXT_LOG_I("VPN HAP is OnProcessDied StopExtensionAbility res= %{public}d", res);
-        }
+#ifdef SUPPORT_SYSVPN
+    vpnService_.DestroyMultiVpnByCreator(processData.uid, processData.pid);
+#endif // SUPPORT_SYSVPN
+    if (isMainProc && !isKeepalive) {
+        StopVpnExtOnMainDied();
     }
-    vpnTraceList.push_back(vpnService_.CreateVpnTrace(extensionBundleName,
+    vpnTraceList.push_back(vpnService_.CreateVpnTrace(bundleName_,
         OPERATOR_DESTORY_VPN_SUCCESS, VPN_CONNECT_CODE_SUCCESS));
     vpnService_.ReportVpnTrace(vpnTraceList);
-    vpnService_.UnregVpnHpObserver(this);
-    // at present, any observer without abilityname is created by setUpVpn()
-    vpnService_.ClearCurrentVpnUserInfo(processData.uid, isMainProc);
+}
+
+void NetworkVpnService::VpnHapObserver::StopVpnExtOnMainDied()
+{
+    std::set<std::string> extensionAbilityName;
+    if (hasAbilityName_) {
+        extensionAbilityName.emplace(abilityName_);
+    } else {
+        extensionAbilityName = vpnService_.GetCurrentVpnAbilityName();
+    }
+    for (const auto &name : extensionAbilityName) {
+        auto res = vpnService_.StopVpnExtensionAbility(bundleName_, name);
+        NETMGR_EXT_LOG_I("VPN HAP is OnProcessDied StopExtensionAbility res= %{public}d", res);
+    }
+}
+
+void NetworkVpnService::VpnHapObserver::OnMainProcessDied(const AppExecFwk::ProcessData &processData)
+{
+    NETMGR_EXT_LOG_I("OnProcessDied main process died, uid: %{public}d, pid: %{public}d",
+        processData.uid, processData.pid);
+    {
+        std::unique_lock<ffrt::shared_mutex> pidLock(vpnService_.vpnPidMapMutex_);
+        auto it = vpnService_.setVpnPidMap_.find(processData.uid);
+        if (it != vpnService_.setVpnPidMap_.end() && it->second == processData.pid) {
+            vpnService_.setVpnPidMap_.erase(it);
+        }
+    }
+    std::vector<VpnTrace> vpnTraceList;
+    vpnTraceList.push_back(vpnService_.CreateVpnTrace(bundleName_,
+        OPERATOR_PROCESS_DIE_VPN_START, VPN_CONNECT_CODE_SUCCESS));
+    vpnService_.ReportVpnTrace(vpnTraceList);
+    vpnService_.StopKeepaliveVpnExtIfIdle(processData.uid);
 }
 
 // LCOV_EXCL_START
 void NetworkVpnService::OnRemoteDied(const wptr<IRemoteObject> &remoteObject)
+{
+    OnRemoteDiedInternal(remoteObject);
+    StopIdleKeepaliveVpnExtensions();
+}
+
+void NetworkVpnService::OnRemoteDiedInternal(const wptr<IRemoteObject> &remoteObject)
 {
     NETMGR_EXT_LOG_I("vpn OnRemoteDied");
     sptr<IRemoteObject> diedRemoted = remoteObject.promote();
@@ -2888,21 +3260,13 @@ void NetworkVpnService::OnRemoteDied(const wptr<IRemoteObject> &remoteObject)
     sptr<IVpnEventCallback> callback = iface_cast<IVpnEventCallback>(diedRemoted);
     std::string bundleName = GetBundleName();
     std::vector<VpnTrace> vpnTraceList;
-    vpnTraceList.push_back(CreateVpnTrace(bundleName, OPERATOR_REMOTE_DIE_DESTORY_VPN_START,
-        VPN_CONNECT_CODE_SUCCESS));
+    vpnTraceList.push_back(CreateVpnTrace(bundleName, OPERATOR_REMOTE_DIE_DESTORY_VPN_START, VPN_CONNECT_CODE_SUCCESS));
 #ifdef SUPPORT_SYSVPN
-    int32_t userId = -1;
-    if (RemoteUnregisterMultiVpnEvent(callback, userId, bundleName) == 0) {
-        NETMGR_EXT_LOG_I("RemoteUnregisterMultiVpnEvent userId:%{public}d bundleName:%{public}s.",
-            userId, bundleName.c_str());
-        std::unique_lock<ffrt::shared_mutex> lock(netVpnMutex_);
-        DestroyMultiVpnByUserId(userId, bundleName);
-        vpnTraceList.push_back(CreateVpnTrace(bundleName, OPERATOR_DESTORY_VPN_SUCCESS,
-            VPN_CONNECT_CODE_SUCCESS));
-        ReportVpnTrace(vpnTraceList);
+    if (HandleMultiVpnRemoteDied(callback, vpnTraceList)) {
         return;
     }
 #endif // SUPPORT_SYSVPN
+    VpnEventCallbackOwner owner = GetVpnEventCallbackOwner(diedRemoted);
     int32_t ret = RemoteUnregisterVpnEvent(callback);
 #ifdef SUPPORT_SYSVPN
     {
@@ -2916,17 +3280,58 @@ void NetworkVpnService::OnRemoteDied(const wptr<IRemoteObject> &remoteObject)
     if (ret == NETMANAGER_EXT_SUCCESS) {
         NETMGR_EXT_LOG_I("destroy vpn is VpnEvent");
         std::unique_lock<ffrt::shared_mutex> lock(netVpnMutex_);
+        VpnExtKeepaliveInfo info;
+        if (vpnObj_ != nullptr && owner.pid > 0 && GetVpnExtKeepaliveLocked(vpnObj_->GetCallingUid(), info) &&
+            (owner.uid != vpnObj_->GetCallingUid() || owner.pid != vpnObj_->GetCallingPid())) {
+            NETMGR_EXT_LOG_I("keep managed vpn when an event listener exits, pid: %{public}d", owner.pid);
+            return;
+        }
         CloseHeldVpnFdOfVpn(vpnObj_);
         if (vpnObj_ != nullptr && vpnObj_->Destroy() != NETMANAGER_EXT_SUCCESS) {
             NETMGR_EXT_LOG_E("destroy vpn is failed");
             return;
         }
         vpnObj_ = nullptr;
-        vpnTraceList.push_back(CreateVpnTrace(bundleName, OPERATOR_DESTORY_VPN_SUCCESS,
-            VPN_CONNECT_CODE_SUCCESS));
+        vpnTraceList.push_back(CreateVpnTrace(bundleName, OPERATOR_DESTORY_VPN_SUCCESS, VPN_CONNECT_CODE_SUCCESS));
         ReportVpnTrace(vpnTraceList);
     }
 }
+
+NetworkVpnService::VpnEventCallbackOwner NetworkVpnService::GetVpnEventCallbackOwner(
+    const sptr<IRemoteObject> &remoteObject)
+{
+    std::shared_lock<ffrt::shared_mutex> callbackLock(vpnEventCallbacksMutex_);
+    auto it = vpnEventCallbackOwners_.find(remoteObject.GetRefPtr());
+    if (it != vpnEventCallbackOwners_.end()) {
+        return it->second;
+    }
+    return {-1, -1};
+}
+
+#ifdef SUPPORT_SYSVPN
+bool NetworkVpnService::HandleMultiVpnRemoteDied(
+    const sptr<IVpnEventCallback> &callback, std::vector<VpnTrace> &vpnTraceList)
+{
+    sptr<MultiVpnEventCallback> callbackInfo;
+    if (RemoteUnregisterMultiVpnEvent(callback, callbackInfo) != NETMANAGER_EXT_SUCCESS || callbackInfo == nullptr) {
+        return false;
+    }
+    std::string bundleName = callbackInfo->bundleName;
+    NETMGR_EXT_LOG_I("RemoteUnregisterMultiVpnEvent userId:%{public}d bundleName:%{public}s.", callbackInfo->userId,
+        bundleName.c_str());
+    std::unique_lock<ffrt::shared_mutex> lock(netVpnMutex_);
+    VpnExtKeepaliveInfo info;
+    if (GetVpnExtKeepaliveLocked(callbackInfo->callingUid, info)) {
+        // Preserve connections owned by surviving processes.
+        DestroyMultiVpnByCreator(callbackInfo->callingUid, callbackInfo->callingPid);
+    } else {
+        DestroyMultiVpnByUserId(callbackInfo->userId, bundleName);
+    }
+    vpnTraceList.push_back(CreateVpnTrace(bundleName, OPERATOR_DESTORY_VPN_SUCCESS, VPN_CONNECT_CODE_SUCCESS));
+    ReportVpnTrace(vpnTraceList);
+    return true;
+}
+#endif // SUPPORT_SYSVPN
 // LCOV_EXCL_STOP
 
 bool NetworkVpnService::AddClientDeathRecipient(const sptr<IVpnEventCallback> &callback)
@@ -2970,6 +3375,7 @@ void NetworkVpnService::RemoveALLClientDeathRecipient()
             }
         }
     }
+    vpnEventCallbackOwners_.clear();
     vpnEventCallbacks_.clear();
     deathRecipient_ = nullptr;
 }

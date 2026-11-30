@@ -25,12 +25,21 @@ export default namespace vpnExtension {
   export type LinkAddress = connection.LinkAddress;
   export type RouteInfo = connection.RouteInfo;
 
-  export native function startVpnExtensionAbilitySync(want: Want): void;
+  native function startVpnExtensionAbilityNative(want: Want, systemProxyKeepalive: boolean): void;
+
+  export function startVpnExtensionAbilitySync(want: Want): void {
+    startVpnExtensionAbilityNative(want, false);
+  }
 
   export function startVpnExtensionAbility(want: Want): Promise<void> {
+    return startVpnExtensionAbility(want, false);
+  }
+
+  export function startVpnExtensionAbility(want: Want, systemProxyKeepalive?: boolean): Promise<void> {
+    const keepalive: boolean = systemProxyKeepalive ?? false;
     return new Promise<void>((resolve, reject) => {
       taskpool.execute((): void => {
-        return startVpnExtensionAbilitySync(want);
+        startVpnExtensionAbilityNative(want, keepalive);
       }).then((content: Any) => {
         resolve(undefined);
       }, (err: Error): void => {
@@ -85,6 +94,18 @@ export default namespace vpnExtension {
 
   export function updateVpnAuthorizedState(bundleName: string): boolean {
     return updateVpnAuthorizedStateSync(bundleName);
+  }
+
+  export native function connectToVpnExtensionSync(want: Want): VpnConnection;
+
+  export function connectToVpnExtension(want: Want): Promise<VpnConnection> {
+    return new Promise<VpnConnection>((resolve, reject) => {
+      try {
+        resolve(connectToVpnExtensionSync(want));
+      } catch (err) {
+        reject(err as BusinessError);
+      }
+    });
   }
 
   export native function createVpnConnectionSync(context: VpnExtensionContext): VpnConnection;

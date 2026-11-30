@@ -46,7 +46,10 @@
 namespace OHOS {
 namespace NetManagerStandard {
 constexpr int32_t ARG_NUM_0 = 0;
+constexpr int32_t ARG_NUM_1 = 1;
 constexpr int32_t PARAM_ONE = 1;
+constexpr int32_t PARAM_TWO = 2;
+constexpr const char *VPN_EXT_KEEPALIVE_PARAM = "systemProxyKeepalive";
 #ifdef SUPPORT_SYSVPN
 constexpr const char *ENUM_SYSVPN_TYPE = "SysVpnType";
 constexpr const char *IKEV2_IPSEC_MSCHAPv2_TYPE = "IKEV2_IPSEC_MSCHAPv2";
@@ -68,14 +71,19 @@ static napi_value CreateResolvedPromise(napi_env env)
     return promise;
 }
 
-static napi_value CreateRejectedPromise(napi_env env)
+static napi_value CreateRejectedPromise(napi_env env, int32_t errorCode = NETMANAGER_EXT_SUCCESS)
 {
     napi_deferred deferred = nullptr;
     napi_value promise = nullptr;
     if (napi_create_promise(env, &deferred, &promise) != napi_ok) {
         return NapiUtils::GetUndefined(env);
     }
-    napi_reject_deferred(env, deferred, NapiUtils::GetUndefined(env));
+    napi_value error = NapiUtils::GetUndefined(env);
+    if (errorCode != NETMANAGER_EXT_SUCCESS) {
+        auto message = NetBaseErrorCodeConvertor().ConvertErrorCode(errorCode);
+        error = NapiUtils::CreateErrorMessage(env, errorCode, message);
+    }
+    napi_reject_deferred(env, deferred, error);
     return promise;
 }
 
@@ -281,7 +289,7 @@ int32_t CheckVpnPermission(const std::string &bundleName, std::string &vpnExtMod
 }
 #endif // SUPPORT_SYSVPN
 #ifdef ENABLE_VPN_FOR_USER0
-static void HandleEnterpriseVpnPermission(const std::string &bundleName)
+static int32_t HandleEnterpriseVpnPermission(const std::string &bundleName)
 {
     int32_t ret = NetworkVpnClient::GetInstance().UpdateVpnPermission("1");
     if (ret != NETMANAGER_EXT_SUCCESS) {
@@ -291,6 +299,7 @@ static void HandleEnterpriseVpnPermission(const std::string &bundleName)
         NETMANAGER_EXT_LOGI("Update ENTERPRISE_VPN permission success, bundleName=%{public}s",
             bundleName.c_str());
     }
+    return ret;
 }
 #endif
 
@@ -319,7 +328,10 @@ napi_value ProcessPermissionRequests(napi_env env, const std::string &bundleName
         if (NetManagerPermission::CheckPermission(Permission::ENTERPRISE_VPN)) {
             NETMANAGER_EXT_LOGI("StartVpnExtensionAbility has ENTERPRISE_VPN permission, bundleName: %{public}s",
                 bundleName.c_str());
-            HandleEnterpriseVpnPermission(bundleName);
+            ret = HandleEnterpriseVpnPermission(bundleName);
+            if (ret != NETMANAGER_EXT_SUCCESS) {
+                return CreateRejectedPromise(env, ret);
+            }
             return nullptr;
         }
 #endif
@@ -330,6 +342,31 @@ napi_value ProcessPermissionRequests(napi_env env, const std::string &bundleName
     return nullptr;
 }
 
+static bool IsVpnDialogForward(const std::string &abilityName)
+{
+    std::string selfAppName;
+    std::string selfBundleName;
+    NetworkVpnClient::GetInstance().GetSelfAppName(selfAppName, selfBundleName);
+    return selfBundleName == VPN_DIALOG_BUNDLENAME && abilityName.find(VPN_DIALOG_POSTFIX) != std::string::npos;
+}
+
+static bool ParseKeepaliveParam(napi_env env, size_t argc, napi_value *argv, AAFwk::Want &want,
+    bool isDialogForward)
+{
+    bool keepalive = isDialogForward && want.GetBoolParam(VPN_EXT_KEEPALIVE_PARAM, false);
+    if (argc == PARAM_TWO) {
+        napi_valuetype type = NapiUtils::GetValueType(env, argv[ARG_NUM_1]);
+        if (type != napi_undefined && type != napi_null) {
+            if (type != napi_boolean) {
+                return false;
+            }
+            keepalive = keepalive || NapiUtils::GetBooleanValue(env, argv[ARG_NUM_1]);
+        }
+    }
+    want.SetParam(VPN_EXT_KEEPALIVE_PARAM, keepalive);
+    return true;
+}
+
 napi_value StartVpnExtensionAbility(napi_env env, napi_callback_info info)
 {
     auto hiAppEventReport = std::make_shared<HiAppEventReport>("NetworkKit", "VpnStartVpnExtensionAbility");
@@ -338,7 +375,7 @@ napi_value StartVpnExtensionAbility(napi_env env, napi_callback_info info)
 
     napi_value argv[MAX_PARAM_NUM] = {nullptr};
     NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, &thisVal, nullptr));
-    if ((argc != PARAM_ONE) || (NapiUtils::GetValueType(env, argv[ARG_NUM_0]) != napi_object)) {
+    if ((argc != PARAM_ONE && argc != PARAM_TWO) || (NapiUtils::GetValueType(env, argv[ARG_NUM_0]) != napi_object)) {
         NETMANAGER_EXT_LOGE("funciton prameter error");
         napi_throw_error(env, std::to_string(NETMANAGER_EXT_ERR_PARAMETER_ERROR).c_str(), "Parameter error");
         return CreateRejectedPromise(env);
@@ -350,13 +387,15 @@ napi_value StartVpnExtensionAbility(napi_env env, napi_callback_info info)
         return CreateRejectedPromise(env);
     }
 
-    VpnMonitor::GetInstance().CacheCurrentWant(want);
     std::string bundleName = want.GetElement().GetBundleName();
     std::string abilityName = want.GetElement().GetAbilityName();
-    std::string selfAppName;
-    std::string selfBundleName;
-    NetworkVpnClient::GetInstance().GetSelfAppName(selfAppName, selfBundleName);
-    if (selfBundleName != VPN_DIALOG_BUNDLENAME || abilityName.find(VPN_DIALOG_POSTFIX) == std::string::npos) {
+    const bool isDialogForward = IsVpnDialogForward(abilityName);
+    if (!ParseKeepaliveParam(env, argc, argv, want, isDialogForward)) {
+        napi_throw_error(env, std::to_string(NETMANAGER_EXT_ERR_PARAMETER_ERROR).c_str(), "Parameter error");
+        return CreateRejectedPromise(env);
+    }
+    VpnMonitor::GetInstance().CacheCurrentWant(want);
+    if (!isDialogForward) {
         napi_value retVal = ProcessPermissionRequests(env, bundleName, abilityName);
         if (retVal != nullptr) {
             return retVal;
@@ -426,18 +465,78 @@ napi_value StopVpnExtensionAbility(napi_env env, napi_callback_info info)
     return CreateResolvedPromise(env);
 }
 
+static void FinalizeVpnConnection(napi_env, void *data, void *)
+{
+    NETMANAGER_EXT_LOGI("finalize VpnConnection");
+    auto sharedManager = static_cast<std::shared_ptr<EventManager> *>(data);
+    if (sharedManager == nullptr || *sharedManager == nullptr) {
+        return;
+    }
+    auto manager = *sharedManager;
+    manager->DeleteAllListener();
+    delete sharedManager;
+}
+
 static napi_value CreateVpnConnection(napi_env env, napi_callback_info info)
 {
-    return ModuleTemplate::NewInstance(env, info, VPN_CONNECTION_EXT, MakeDataExt, [](napi_env, void *data, void *) {
-        NETMANAGER_EXT_LOGI("finalize VpnConnection");
-        auto sharedManager = static_cast<std::shared_ptr<EventManager> *>(data);
-        if (sharedManager == nullptr || *sharedManager == nullptr) {
-            return;
+    return ModuleTemplate::NewInstance(env, info, VPN_CONNECTION_EXT, MakeDataExt, FinalizeVpnConnection);
+}
+
+static napi_value MakeReconnectedVpnConnection(napi_env env, napi_value receiver, NetworkVpnClient &client)
+{
+    napi_value constructor = nullptr;
+    napi_value connection = nullptr;
+    if (napi_get_named_property(env, receiver, VPN_CONNECTION_EXT, &constructor) != napi_ok ||
+        napi_new_instance(env, constructor, 0, nullptr, &connection) != napi_ok) {
+        return nullptr;
+    }
+    auto manager = std::make_unique<std::shared_ptr<EventManager>>(std::make_shared<EventManager>());
+    (*manager)->SetData(&client);
+    if (napi_wrap(env, connection, manager.get(), FinalizeVpnConnection, nullptr, nullptr) != napi_ok) {
+        return nullptr;
+    }
+    manager.release();
+    return connection;
+}
+
+static napi_value ConnectToVpnExtension(napi_env env, napi_callback_info info)
+{
+    std::size_t argc = MAX_PARAM_NUM;
+    napi_value argv[MAX_PARAM_NUM] = {nullptr};
+    napi_value receiver = nullptr;
+    NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, &receiver, nullptr));
+    AAFwk::Want want;
+    if ((argc != PARAM_ONE) || (NapiUtils::GetValueType(env, argv[ARG_NUM_0]) != napi_object) ||
+        !AppExecFwk::UnwrapWant(env, argv[ARG_NUM_0], want)) {
+        NETMANAGER_EXT_LOGE("ConnectToVpnExtension parameter error");
+        napi_throw_error(env, std::to_string(NETMANAGER_EXT_ERR_PARAMETER_ERROR).c_str(), "Parameter error");
+        return CreateRejectedPromise(env);
+    }
+    napi_deferred deferred = nullptr;
+    napi_value promise = nullptr;
+    NAPI_CALL(env, napi_create_promise(env, &deferred, &promise));
+    auto &client = NetworkVpnClient::GetInstance();
+    int32_t ret = client.CreateVpnConnection(true);
+    napi_value connection = nullptr;
+    if (ret == NETMANAGER_EXT_SUCCESS) {
+        connection = MakeReconnectedVpnConnection(env, receiver, client);
+        ret = connection != nullptr ? client.ConnectToVpnExtension(want) : NETMANAGER_EXT_ERR_OPERATION_FAILED;
+    }
+    NETMANAGER_EXT_LOGI("execute ConnectToVpnExtension result: %{public}d", ret);
+    if (ret != NETMANAGER_EXT_SUCCESS) {
+        napi_value error = nullptr;
+        bool pending = false;
+        if (napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+            napi_get_and_clear_last_exception(env, &error);
         }
-        auto manager = *sharedManager;
-        manager->DeleteAllListener();
-        delete sharedManager;
-    });
+        if (error == nullptr) {
+            error = NapiUtils::CreateErrorMessage(env, ret, NetBaseErrorCodeConvertor().ConvertErrorCode(ret));
+        }
+        napi_reject_deferred(env, deferred, error);
+        return promise;
+    }
+    napi_resolve_deferred(env, deferred, connection);
+    return promise;
 }
 
 static void *MakeVpnObserverExt(napi_env env, size_t argc, napi_value *argv, std::shared_ptr<EventManager>& manager)
@@ -573,6 +672,7 @@ napi_value RegisterVpnExtModule(napi_env env, napi_value exports)
                                 {
                                     DECLARE_NAPI_FUNCTION(CREATE_VPN_CONNECTION, CreateVpnConnection),
                                     DECLARE_NAPI_FUNCTION(START_VPN_EXTENSION, StartVpnExtensionAbility),
+                                    DECLARE_NAPI_FUNCTION(CONNECT_TO_VPN_EXTENSION, ConnectToVpnExtension),
                                     DECLARE_NAPI_FUNCTION(STOP_VPN_EXTENSION, StopVpnExtensionAbility),
                                     DECLARE_NAPI_FUNCTION(UPDATE_VPN_AUTHORIZE, UpdateVpnAuthorize),
                                     DECLARE_NAPI_FUNCTION(CREATE_VPN_OBSERVER, CreateVpnObserver),
@@ -621,4 +721,3 @@ extern "C" __attribute__((constructor)) void VpnNapiRegister()
 }
 } // namespace NetManagerStandard
 } // namespace OHOS
-

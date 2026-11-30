@@ -863,6 +863,18 @@ int32_t NetworkVpnClient::StartVpnExtensionAbility(AAFwk::Want want)
     return proxy->StartVpnExtensionAbility(want);
 }
 
+int32_t NetworkVpnClient::ConnectToVpnExtension(AAFwk::Want want)
+{
+    sptr<INetworkVpnService> proxy = GetProxy();
+    // LCOV_EXCL_START
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("ConnectToVpnExtension proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    // LCOV_EXCL_STOP
+    return proxy->ConnectToVpnExtension(want);
+}
+
 int32_t NetworkVpnClient::StopVpnExtensionAbility(AAFwk::Want want)
 {
     sptr<INetworkVpnService> proxy = GetProxy();

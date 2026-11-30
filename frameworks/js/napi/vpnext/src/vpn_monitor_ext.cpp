@@ -34,6 +34,7 @@ namespace OHOS {
 namespace NetManagerStandard {
 namespace {
 constexpr const char *CONNECT = "connect";
+constexpr const char *VPN_EXT_KEEPALIVE_PARAM = "systemProxyKeepalive";
 constexpr int32_t PARAM_JUST_OPTIONS = 1;
 constexpr int32_t PARAM_OPTIONS_AND_CALLBACK = 2;
 
@@ -221,6 +222,8 @@ bool VpnMonitor::ShowVpnDialog(const std::string &bundleName, const std::string 
     AAFwk::WantParams wantParams = want.GetParams();
     wantParams.SetParam("myParams", AAFwk::WantParamWrapper::Box(cachedParams));
     want.SetParams(wantParams);
+    // VpnDialog forwards its top-level parameters when starting the VPN extension.
+    want.SetParam(VPN_EXT_KEEPALIVE_PARAM, cachedwant.GetBoolParam(VPN_EXT_KEEPALIVE_PARAM, false));
     want.SetElementName(VPN_DIALOG_BUNDLENAME, "VpnServiceExtAbility");
     want.SetParam("bundleName", bundleName);
     want.SetParam("abilityName", abilityName + VPN_DIALOG_POSTFIX);

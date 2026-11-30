@@ -31,15 +31,39 @@ impl VpnExtClient {
     pub fn start_vpn_extension_ability<'local>(
         env: &ani_rs::AniEnv<'local>,
         want_object: &ani_rs::objects::AniObject<'local>,
+        system_proxy_keepalive: bool,
     ) -> Result<(), i32> {
         let env = env as *const ani_rs::AniEnv as *mut ani_rs::AniEnv as *mut *mut AniEnv;
         let want_object = want_object as *const ani_rs::objects::AniObject as *mut ani_rs::objects::AniObject
             as *mut AniObject;
-        let ret = unsafe { ffi::StartVpnExtensionAbility(env, want_object) };
+        let ret = unsafe { ffi::StartVpnExtensionAbility(env, want_object, system_proxy_keepalive) };
         if ret != 0 {
             return Err(ret);
         }
         Ok(())
+    }
+
+    pub fn connect_to_vpn_extension<'local>(
+        env: &ani_rs::AniEnv<'local>,
+        want_object: &ani_rs::objects::AniObject<'local>,
+    ) -> Result<(), i32> {
+        let env = env as *const ani_rs::AniEnv as *mut ani_rs::AniEnv as *mut *mut AniEnv;
+        let want_object = want_object as *const ani_rs::objects::AniObject as *mut ani_rs::objects::AniObject
+            as *mut AniObject;
+        let ret = unsafe { ffi::ConnectToVpnExtension(env, want_object) };
+        if ret != 0 {
+            return Err(ret);
+        }
+        Ok(())
+    }
+
+    pub fn prepare_vpn_connection() -> Result<i64, i32> {
+        let mut native_ptr = 0;
+        let ret = ffi::PrepareVpnConnection(&mut native_ptr);
+        if ret != 0 {
+            return Err(ret);
+        }
+        Ok(native_ptr)
     }
 
     pub fn stop_vpn_extension_ability<'local>(
@@ -314,7 +338,15 @@ pub(crate) mod ffi {
         unsafe fn StartVpnExtensionAbility(
             env: *mut *mut AniEnv,
             want_object: *mut AniObject,
+            system_proxy_keepalive: bool,
         ) -> i32;
+
+        unsafe fn ConnectToVpnExtension(
+            env: *mut *mut AniEnv,
+            want_object: *mut AniObject,
+        ) -> i32;
+
+        fn PrepareVpnConnection(nativePtr: &mut i64) -> i32;
 
         unsafe fn StopVpnExtensionAbility(
             env: *mut *mut AniEnv,

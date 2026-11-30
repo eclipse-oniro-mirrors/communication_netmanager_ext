@@ -168,6 +168,11 @@ public:
         return 0;
     }
 
+    int32_t ConnectToVpnExtension(const AAFwk::Want& want) override
+    {
+        return 0;
+    }
+
     int32_t StopVpnExtensionAbility(const AAFwk::Want& want) override
     {
         return 0;

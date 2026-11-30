@@ -13,75 +13,15 @@
  * limitations under the License.
  */
 
-#include <gtest/gtest.h>
-#include <gmock/gmock.h>
-#include <cerrno>
-#include <chrono>
-#include <fcntl.h>
-#include <future>
-#include <sys/resource.h>
-#include <sys/socket.h>
-#include <thread>
-#include <unistd.h>
-
-#include <securec.h>
-
-#include "accesstoken_kit.h"
-#ifdef GTEST_API_
-#define private public
-#define protected public
-#endif
-#include "extended_vpn_ctl.h"
-#include "nativetoken_kit.h"
-#include "token_setproc.h"
-#include "parameters.h"
-
-#include "net_manager_constants.h"
-#include "net_datashare_utils_iface.h"
-#include "networkvpn_service.h"
-#include "protect_context_ext.h"
-#include "vpn_event_callback_stub.h"
-#include "vpn_fd_channel.h"
-#include "system_ability_definition.h"
-#include "ipc_skeleton.h"
+#include "networkvpn_service_test.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
-namespace {
 using namespace testing;
 using namespace testing::ext;
-constexpr const char *NET_ACTIVATE_WORK_THREAD = "VPN_CALLBACK_WORK_THREAD";
-constexpr const char *VPNEXT_MODE_URI =
-    "datashare:///com.ohos.settingsdata/entry/settingsdata/SETTINGSDATA?Proxy=true&key=vpnext_mode";
-std::string GetUser0VpnExtPermissionKey(const std::string &bundleName)
-{
-#ifdef SUPPORT_SYSVPN
-    return bundleName + "_0";
-#else
-    return bundleName;
-#endif
-}
-class VpnEventTestCallback : public VpnEventCallbackStub {
-public:
-    int32_t OnVpnStateChanged(bool isConnected, const sptr<VpnState> &vpnState) override{ return 0; };
-    int32_t OnMultiVpnStateChanged(bool isConnected, const std::string &bundleName,
-        const std::string &vpnId) override{ return 0; };
-    int32_t OnVpnMultiUserSetUp() override{ return 0; };
-};
+using namespace VpnServiceTestUtils;
 
-class MockNetworkVpnService : public NetworkVpnService {
-public:
-    MOCK_METHOD(bool, ShowVpnDialog,
-        (const std::string &bundleName, const std::string &abilityName, const std::string &appName, int32_t uid),
-        (override));
-};
-
-class UnsupportedUpdateVpn : public ExtendedVpnCtl {
-public:
-    using ExtendedVpnCtl::ExtendedVpnCtl;
-    bool IsConfigUpdateSupported() const override { return false; }
-};
-
+namespace {
 uint64_t SetManageVpnToken()
 {
     const char *permissions[] = {"ohos.permission.MANAGE_VPN"};
@@ -100,23 +40,7 @@ uint64_t SetManageVpnToken()
     OHOS::Security::AccessToken::AccessTokenKit::ReloadNativeTokenInfo();
     return tokenIdBak;
 }
-
-void RestoreToken(uint64_t tokenId)
-{
-    SetSelfTokenID(tokenId);
-    OHOS::Security::AccessToken::AccessTokenKit::ReloadNativeTokenInfo();
-}
 } // namespace
-
-class NetworkVpnServiceTest : public testing::Test {
-public:
-    static void SetUpTestCase();
-    static void TearDownTestCase();
-    void SetUp();
-    void TearDown();
-    static inline auto instance_ = DelayedSingleton<NetworkVpnService>::GetInstance();
-    static inline sptr<IVpnEventCallback> eventCallback_ = nullptr;
-};
 
 void NetworkVpnServiceTest::SetUpTestCase()
 {
@@ -426,7 +350,7 @@ HWTEST_F(NetworkVpnServiceTest, OnProcessDiedHeldVpnFd001, TestSize.Level1)
     data.pid = 123456;
     data.uid = userId;
     sptr<NetworkVpnService::VpnHapObserver> vpnHapObserver = new NetworkVpnService::VpnHapObserver(
-        *instance_, "testBundleName", "testAbility");
+        *instance_, "testBundleName", "testAbility", userId);
     instance_->setVpnPidMap_.emplace(userId, 123456);
     instance_->currSetUpVpnPid_ = 123456;
     vpnHapObserver->OnProcessDied(data);
@@ -436,6 +360,7 @@ HWTEST_F(NetworkVpnServiceTest, OnProcessDiedHeldVpnFd001, TestSize.Level1)
 }
 
 // OnRemoteDied 单 VPN 销毁分支：远端事件回调宿主死亡注销成功时同步关闭钉持 fd
+
 HWTEST_F(NetworkVpnServiceTest, OnRemoteDiedHeldVpnFd001, TestSize.Level1)
 {
     instance_->CloseHeldVpnFd("");
@@ -709,7 +634,7 @@ HWTEST_F(NetworkVpnServiceTest, NetworkVpnServiceBranchTest002, TestSize.Level1)
     int32_t ret = instance_->GetAlwaysOnVpn(pkg);
     EXPECT_EQ(ret, NETMANAGER_EXT_SUCCESS);
 }
- 
+
 HWTEST_F(NetworkVpnServiceTest, NetworkVpnServiceBranchTest003, TestSize.Level1)
 {
     std::string pkg = "testMock";
@@ -731,16 +656,272 @@ HWTEST_F(NetworkVpnServiceTest, VpnHapObserverTest001, TestSize.Level1)
     sptr<VpnConfig> config = new (std::nothrow) VpnConfig();
     std::vector<int32_t> activeUserIds;
     instance_->vpnObj_ = std::make_shared<ExtendedVpnCtl>(config, "", userId, activeUserIds);
+    instance_->vpnObj_->SetCallingUid(userId);
+    UpdateKeepalive(*instance_, userId, true, "testBundleName", "testAbility");
     AppExecFwk::ProcessData data;
     data.pid = 123456;
     data.uid = userId;
     sptr<NetworkVpnService::VpnHapObserver> vpnHapObserver = new NetworkVpnService::VpnHapObserver(
-        *instance_, "testBundleName", "testAbility");
+        *instance_, "testBundleName", "testAbility", userId);
     ASSERT_NE(vpnHapObserver, nullptr);
+    instance_->setVpnPidMap_.clear();
     instance_->setVpnPidMap_.emplace(userId, 123456);
+    instance_->currSetUpVpnPid_ = 654321;
+    instance_->hasOpenedVpnUid_ = userId;
+    vpnHapObserver->OnProcessDied(data);
+    EXPECT_TRUE(instance_->vpnObj_ != nullptr);
+    EXPECT_EQ(instance_->currSetUpVpnPid_, 654321);
+    EXPECT_EQ(instance_->hasOpenedVpnUid_, userId);
+    EXPECT_TRUE(instance_->setVpnPidMap_.find(userId) == instance_->setVpnPidMap_.end());
+    instance_->vpnObj_ = nullptr;
+    instance_->currSetUpVpnPid_ = 0;
+    instance_->hasOpenedVpnUid_ = 0;
+    UpdateKeepalive(*instance_, userId, false, "", "");
+}
+
+HWTEST_F(NetworkVpnServiceTest, VpnHapObserverMainProcUidFallback001, TestSize.Level1)
+{
+    int32_t userId = AppExecFwk::Constants::DEFAULT_USERID;
+    sptr<VpnConfig> config = new (std::nothrow) VpnConfig();
+    std::vector<int32_t> activeUserIds;
+    instance_->vpnObj_ = std::make_shared<ExtendedVpnCtl>(config, "", userId, activeUserIds);
+    instance_->vpnObj_->SetCallingUid(userId);
+    UpdateKeepalive(*instance_, userId, true, "testBundleName", "testAbility");
+    AppExecFwk::ProcessData data;
+    data.pid = 123456;
+    data.uid = userId;
+    data.processType = AppExecFwk::ProcessType::NORMAL;
+    sptr<NetworkVpnService::VpnHapObserver> vpnHapObserver = new NetworkVpnService::VpnHapObserver(
+        *instance_, "testBundleName", userId);
+    ASSERT_NE(vpnHapObserver, nullptr);
+    instance_->setVpnPidMap_.clear();
+    instance_->currSetUpVpnPid_ = 654321;
+    instance_->hasOpenedVpnUid_ = userId;
+    vpnHapObserver->OnProcessDied(data);
+    EXPECT_TRUE(instance_->vpnObj_ != nullptr);
+    EXPECT_EQ(instance_->currSetUpVpnPid_, 654321);
+    instance_->vpnObj_ = nullptr;
+    instance_->currSetUpVpnPid_ = 0;
+    instance_->hasOpenedVpnUid_ = 0;
+    UpdateKeepalive(*instance_, userId, false, "", "");
+}
+
+HWTEST_F(NetworkVpnServiceTest, VpnHapObserverCreatorDied001, TestSize.Level1)
+{
+    int32_t userId = AppExecFwk::Constants::DEFAULT_USERID;
+    sptr<VpnConfig> config = new (std::nothrow) VpnConfig();
+    std::vector<int32_t> activeUserIds;
+    instance_->vpnObj_ = std::make_shared<ExtendedVpnCtl>(config, "", userId, activeUserIds);
+    AppExecFwk::ProcessData data;
+    data.pid = 654321;
+    data.uid = userId;
+    data.processType = AppExecFwk::ProcessType::EXTENSION;
+    data.extensionType = AppExecFwk::ExtensionAbilityType::VPN;
+    sptr<NetworkVpnService::VpnHapObserver> vpnHapObserver = new NetworkVpnService::VpnHapObserver(
+        *instance_, "testBundleName", userId);
+    ASSERT_NE(vpnHapObserver, nullptr);
+    instance_->setVpnPidMap_.clear();
+    instance_->setVpnPidMap_.emplace(userId, 123456);
+    instance_->currSetUpVpnPid_ = 654321;
+    instance_->hasOpenedVpnUid_ = userId;
     vpnHapObserver->OnProcessDied(data);
     EXPECT_TRUE(instance_->vpnObj_ == nullptr);
+    EXPECT_EQ(instance_->currSetUpVpnPid_, 0);
+    EXPECT_EQ(instance_->hasOpenedVpnUid_, 0);
+    EXPECT_TRUE(instance_->setVpnPidMap_.find(userId) != instance_->setVpnPidMap_.end());
+    instance_->setVpnPidMap_.clear();
 }
+
+HWTEST_F(NetworkVpnServiceTest, ClearCurrentVpnUserInfoPid001, TestSize.Level1)
+{
+    constexpr int32_t testUid = 20010044;
+    instance_->setVpnPidMap_.clear();
+    instance_->setVpnPidMap_[testUid] = 223456;
+    instance_->ClearCurrentVpnUserInfo(testUid, 123456, true);
+    ASSERT_TRUE(instance_->setVpnPidMap_.find(testUid) != instance_->setVpnPidMap_.end());
+    EXPECT_EQ(instance_->setVpnPidMap_[testUid], 223456);
+    instance_->ClearCurrentVpnUserInfo(testUid, 223456, false);
+    EXPECT_TRUE(instance_->setVpnPidMap_.find(testUid) != instance_->setVpnPidMap_.end());
+    instance_->ClearCurrentVpnUserInfo(testUid, 223456, true);
+    EXPECT_TRUE(instance_->setVpnPidMap_.find(testUid) == instance_->setVpnPidMap_.end());
+    instance_->ClearCurrentVpnUserInfo(testUid, 223456, true);
+    EXPECT_TRUE(instance_->setVpnPidMap_.empty());
+}
+
+HWTEST_F(NetworkVpnServiceTest, IsVpnCreatorLocked001, TestSize.Level1)
+{
+    constexpr int32_t creatorUid = 20010044;
+    constexpr int32_t creatorPid = 654321;
+    auto service = std::make_shared<NetworkVpnService>();
+    EXPECT_FALSE(service->IsVpnCreatorLocked(creatorUid, 0));
+    EXPECT_FALSE(service->IsVpnCreatorLocked(creatorUid, -1));
+    EXPECT_FALSE(service->IsVpnCreatorLocked(creatorUid, creatorPid));
+    service->currSetUpVpnPid_ = creatorPid;
+    EXPECT_TRUE(service->IsVpnCreatorLocked(creatorUid, creatorPid));
+    EXPECT_FALSE(service->IsVpnCreatorLocked(creatorUid, creatorPid + 1));
+}
+
+HWTEST_F(NetworkVpnServiceTest, VpnHapObserverNotVpnProcess001, TestSize.Level1)
+{
+    int32_t userId = AppExecFwk::Constants::DEFAULT_USERID;
+    sptr<VpnConfig> config = new (std::nothrow) VpnConfig();
+    std::vector<int32_t> activeUserIds;
+    instance_->vpnObj_ = std::make_shared<ExtendedVpnCtl>(config, "", userId, activeUserIds);
+    AppExecFwk::ProcessData data;
+    data.pid = 111111;
+    data.uid = userId + 1;
+    sptr<NetworkVpnService::VpnHapObserver> vpnHapObserver = new NetworkVpnService::VpnHapObserver(
+        *instance_, "testBundleName", "testAbility", userId);
+    ASSERT_NE(vpnHapObserver, nullptr);
+    instance_->setVpnPidMap_.clear();
+    instance_->setVpnPidMap_.emplace(userId, 123456);
+    instance_->currSetUpVpnPid_ = 654321;
+    instance_->hasOpenedVpnUid_ = userId;
+    vpnHapObserver->OnProcessDied(data);
+    EXPECT_TRUE(instance_->vpnObj_ != nullptr);
+    EXPECT_EQ(instance_->currSetUpVpnPid_, 654321);
+    EXPECT_TRUE(instance_->setVpnPidMap_.find(userId) != instance_->setVpnPidMap_.end());
+    instance_->vpnObj_ = nullptr;
+    instance_->currSetUpVpnPid_ = 0;
+    instance_->hasOpenedVpnUid_ = 0;
+    instance_->setVpnPidMap_.clear();
+}
+
+HWTEST_F(NetworkVpnServiceTest, VpnHapObserverMainProcKeepVpn001, TestSize.Level1)
+{
+    int32_t userId = AppExecFwk::Constants::DEFAULT_USERID;
+    sptr<VpnConfig> config = new (std::nothrow) VpnConfig();
+    std::vector<int32_t> activeUserIds;
+    instance_->vpnObj_ = std::make_shared<ExtendedVpnCtl>(config, "", userId, activeUserIds);
+    instance_->vpnObj_->SetCallingUid(userId);
+    instance_->vpnObj_->SetCallingPid(654321);
+    UpdateKeepalive(*instance_, userId, true, "testBundleName", "testAbility");
+    AppExecFwk::ProcessData data;
+    data.pid = 123456;
+    data.uid = userId;
+    sptr<NetworkVpnService::VpnHapObserver> vpnHapObserver = new NetworkVpnService::VpnHapObserver(
+        *instance_, "testBundleName", "testAbility", userId);
+    ASSERT_NE(vpnHapObserver, nullptr);
+    instance_->setVpnPidMap_.clear();
+    instance_->setVpnPidMap_.emplace(userId, 123456);
+    instance_->currSetUpVpnPid_ = 654321;
+    instance_->hasOpenedVpnUid_ = userId;
+    vpnHapObserver->OnProcessDied(data);
+    EXPECT_TRUE(instance_->vpnObj_ != nullptr);
+    EXPECT_TRUE(instance_->setVpnPidMap_.empty());
+    instance_->vpnObj_ = nullptr;
+    instance_->currSetUpVpnPid_ = 0;
+    instance_->hasOpenedVpnUid_ = 0;
+    UpdateKeepalive(*instance_, userId, false, "", "");
+}
+
+HWTEST_F(NetworkVpnServiceTest, OnMainProcessDiedStaleNotify001, TestSize.Level1)
+{
+    int32_t userId = AppExecFwk::Constants::DEFAULT_USERID;
+    AppExecFwk::ProcessData data;
+    data.pid = 123456;
+    data.uid = userId;
+    sptr<NetworkVpnService::VpnHapObserver> vpnHapObserver = new NetworkVpnService::VpnHapObserver(
+        *instance_, "testBundleName", userId);
+    ASSERT_NE(vpnHapObserver, nullptr);
+    instance_->vpnObj_ = nullptr;
+    instance_->setVpnPidMap_.clear();
+    instance_->setVpnPidMap_.emplace(userId, 223456);
+    vpnHapObserver->OnMainProcessDied(data);
+    auto it = instance_->setVpnPidMap_.find(userId);
+    ASSERT_TRUE(it != instance_->setVpnPidMap_.end());
+    EXPECT_EQ(it->second, 223456);
+    instance_->setVpnPidMap_.clear();
+    vpnHapObserver->OnMainProcessDied(data);
+    EXPECT_TRUE(instance_->setVpnPidMap_.empty());
+}
+
+#ifdef SUPPORT_SYSVPN
+HWTEST_F(NetworkVpnServiceTest, MultiVpnCreator001, TestSize.Level1)
+{
+    constexpr int32_t testUid = 20010044;
+    constexpr int32_t creatorPid = 654321;
+    int32_t userId = AppExecFwk::Constants::DEFAULT_USERID;
+    sptr<VpnConfig> config = new (std::nothrow) VpnConfig();
+    std::vector<int32_t> activeUserIds;
+    std::shared_ptr<NetVpnImpl> vpnObj = std::make_shared<ExtendedVpnCtl>(config, "", userId, activeUserIds);
+    vpnObj->SetCallingUid(testUid);
+    vpnObj->SetCallingPid(creatorPid);
+    instance_->vpnObj_ = nullptr;
+    instance_->currSetUpVpnPid_ = 0;
+    instance_->setVpnPidMap_.clear();
+    instance_->vpnObjMap_.clear();
+    instance_->vpnObjMap_.insert({"MultiVpnCreatorNull", nullptr});
+    instance_->vpnObjMap_.insert({"MultiVpnCreator001", vpnObj});
+    EXPECT_TRUE(instance_->IsVpnCreatorLocked(testUid, creatorPid));
+    EXPECT_FALSE(instance_->IsVpnCreatorLocked(testUid, creatorPid + 1));
+    EXPECT_FALSE(instance_->IsVpnCreatorLocked(testUid + 1, creatorPid));
+    EXPECT_FALSE(instance_->NeedStopKeepaliveVpnExtLocked(testUid));
+    EXPECT_TRUE(instance_->NeedStopKeepaliveVpnExtLocked(testUid + 1));
+    vpnObj->multiVpnInfo_ = sptr<MultiVpnInfo>::MakeSptr();
+    vpnObj->multiVpnInfo_->callingUid = testUid + 1;
+    EXPECT_FALSE(instance_->NeedStopKeepaliveVpnExtLocked(testUid + 1));
+    instance_->vpnObjMap_.clear();
+}
+
+HWTEST_F(NetworkVpnServiceTest, DestroyMultiVpnByCreator001, TestSize.Level1)
+{
+    constexpr int32_t creatorUid = 20010044;
+    constexpr int32_t creatorPid = 654321;
+    int32_t userId = AppExecFwk::Constants::DEFAULT_USERID;
+    sptr<VpnConfig> config = new (std::nothrow) VpnConfig();
+    std::vector<int32_t> activeUserIds;
+    std::shared_ptr<NetVpnImpl> creatorObj = std::make_shared<ExtendedVpnCtl>(config, "", userId, activeUserIds);
+    creatorObj->SetCallingUid(creatorUid);
+    creatorObj->SetCallingPid(creatorPid);
+    creatorObj->multiVpnInfo_ = new (std::nothrow) MultiVpnInfo();
+    std::shared_ptr<NetVpnImpl> otherObj = std::make_shared<ExtendedVpnCtl>(config, "", userId, activeUserIds);
+    otherObj->SetCallingUid(creatorUid + 1);
+    otherObj->SetCallingPid(creatorPid);
+    instance_->vpnObjMap_.clear();
+    instance_->vpnObjMap_.insert({"DestroyMultiVpnByPidNull", nullptr});
+    instance_->vpnObjMap_.insert({"DestroyMultiVpnByPidCreator", creatorObj});
+    instance_->vpnObjMap_.insert({"DestroyMultiVpnByPidOther", otherObj});
+    instance_->DestroyMultiVpnByCreator(creatorUid, 0);
+    EXPECT_EQ(instance_->vpnObjMap_.size(), 3u);
+    instance_->DestroyMultiVpnByCreator(creatorUid, creatorPid);
+    EXPECT_TRUE(instance_->vpnObjMap_.find("DestroyMultiVpnByPidCreator") == instance_->vpnObjMap_.end());
+    EXPECT_TRUE(instance_->vpnObjMap_.find("DestroyMultiVpnByPidOther") != instance_->vpnObjMap_.end());
+    EXPECT_TRUE(instance_->vpnObjMap_.find("DestroyMultiVpnByPidNull") != instance_->vpnObjMap_.end());
+    instance_->vpnObjMap_.clear();
+}
+
+HWTEST_F(NetworkVpnServiceTest, VpnHapObserverMultiCreatorDied001, TestSize.Level1)
+{
+    constexpr int32_t creatorPid = 654321;
+    int32_t userId = AppExecFwk::Constants::DEFAULT_USERID;
+    sptr<VpnConfig> config = new (std::nothrow) VpnConfig();
+    std::vector<int32_t> activeUserIds;
+    std::shared_ptr<NetVpnImpl> vpnObj = std::make_shared<ExtendedVpnCtl>(config, "", userId, activeUserIds);
+    vpnObj->SetCallingUid(userId);
+    vpnObj->SetCallingPid(creatorPid);
+    vpnObj->multiVpnInfo_ = new (std::nothrow) MultiVpnInfo();
+    AppExecFwk::ProcessData data;
+    data.pid = creatorPid;
+    data.uid = userId;
+    data.processType = AppExecFwk::ProcessType::EXTENSION;
+    data.extensionType = AppExecFwk::ExtensionAbilityType::VPN;
+    sptr<NetworkVpnService::VpnHapObserver> vpnHapObserver = new NetworkVpnService::VpnHapObserver(
+        *instance_, "testBundleName", userId);
+    ASSERT_NE(vpnHapObserver, nullptr);
+    instance_->vpnObj_ = nullptr;
+    instance_->currSetUpVpnPid_ = 0;
+    instance_->hasOpenedVpnUid_ = 0;
+    instance_->setVpnPidMap_.clear();
+    instance_->setVpnPidMap_.emplace(userId, 123456);
+    instance_->vpnObjMap_.clear();
+    instance_->vpnObjMap_.insert({"VpnHapObserverMultiCreatorDied001", vpnObj});
+    vpnHapObserver->OnProcessDied(data);
+    EXPECT_TRUE(instance_->vpnObjMap_.empty());
+    EXPECT_TRUE(instance_->setVpnPidMap_.find(userId) != instance_->setVpnPidMap_.end());
+    instance_->setVpnPidMap_.clear();
+}
+#endif // SUPPORT_SYSVPN
 
 HWTEST_F(NetworkVpnServiceTest, VpnHapObserverTest002, TestSize.Level1)
 {
@@ -752,7 +933,7 @@ HWTEST_F(NetworkVpnServiceTest, VpnHapObserverTest002, TestSize.Level1)
     data.pid = 123456;
     data.uid = userId + 1;  // differs from userId
     sptr<NetworkVpnService::VpnHapObserver> vpnHapObserver = new NetworkVpnService::VpnHapObserver(
-        *instance_, "testBundleName");
+        *instance_, "testBundleName", userId);
     ASSERT_NE(vpnHapObserver, nullptr);
     instance_->setVpnPidMap_.emplace(userId, 123456);
     vpnHapObserver->OnProcessDied(data);
@@ -997,9 +1178,9 @@ HWTEST_F(NetworkVpnServiceTest, RegisterBundleNameTest001, TestSize.Level1)
 {
     std::string bundleName = "";
     std::string abilityName = "";
-    instance_->RegisterBundleName(bundleName, abilityName);
+    instance_->RegisterBundleName(bundleName, abilityName, 0);
     bundleName = "123";
-    instance_->RegisterBundleName(bundleName, abilityName);
+    instance_->RegisterBundleName(bundleName, abilityName, 0);
     EXPECT_NE(instance_->subscriber_, nullptr);
 }
 
@@ -1007,9 +1188,9 @@ HWTEST_F(NetworkVpnServiceTest, RegisterBundleNameTest002, TestSize.Level1)
 {
     std::string bundleName = "";
     std::string abilityName = "123";
-    instance_->RegisterBundleName(bundleName, abilityName);
+    instance_->RegisterBundleName(bundleName, abilityName, 0);
     bundleName = "123";
-    instance_->RegisterBundleName(bundleName, abilityName);
+    instance_->RegisterBundleName(bundleName, abilityName, 0);
     EXPECT_NE(instance_->subscriber_, nullptr);
 }
 
@@ -1149,14 +1330,14 @@ HWTEST_F(NetworkVpnServiceTest, IsNeedNotifyTest001, TestSize.Level1)
     res = instance_->IsNeedNotify(state, vpnId);
     EXPECT_TRUE(res);
 }
- 
+
 HWTEST_F(NetworkVpnServiceTest, IsNeedNotifyTest002, TestSize.Level1)
 {
     int32_t userId = AppExecFwk::Constants::DEFAULT_USERID;
     sptr<VpnConfig> config = new (std::nothrow) VpnConfig();
     std::vector<int32_t> activeUserIds;
     instance_->vpnObj_ = std::make_shared<ExtendedVpnCtl>(config, "", userId, activeUserIds);
- 
+
     VpnConnectState state = VpnConnectState::VPN_DISCONNECTED;
     std::string vpnId = "test";
     bool res = instance_->IsNeedNotify(state, vpnId);
