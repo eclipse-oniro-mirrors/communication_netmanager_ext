@@ -24,6 +24,7 @@
 #include "protect_context_ext.h"
 #include "protect_process_net_context_ext.h"
 #include "setup_context_ext.h"
+#include "update_context_ext.h"
 #include "vpn_async_work_ext.h"
 #include "vpn_exec_ext.h"
 #include "vpn_monitor_ext.h"
@@ -43,6 +44,13 @@ napi_value SetUp(napi_env env, napi_callback_info info)
     NETMANAGER_EXT_LOGI("enter VpnConnectionExt SetUp");
     return ModuleTemplate::Interface<SetUpContext>(env, info, SET_UP_EXT, nullptr, VpnAsyncWorkExt::ExecSetUp,
                                                    VpnAsyncWorkExt::SetUpCallback);
+}
+
+napi_value UpdateVpnConfig(napi_env env, napi_callback_info info)
+{
+    NETMANAGER_EXT_LOGI("enter VpnConnectionExt UpdateVpnConfig");
+    return ModuleTemplate::Interface<UpdateContext>(env, info, UPDATE_VPN_CONFIG_EXT, nullptr,
+        VpnAsyncWorkExt::ExecUpdateVpnConfig, VpnAsyncWorkExt::UpdateVpnConfigCallback);
 }
 
 napi_value Protect(napi_env env, napi_callback_info info)

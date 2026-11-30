@@ -590,6 +590,18 @@ int32_t Create(const int64_t ptr, const VpnConfigData &config, int32_t &fd)
     return NetManagerStandard::NetworkVpnClient::GetInstance().SetUpVpn(vpnConfig, fd, true);
 }
 
+int32_t UpdateVpnConfig(const int64_t ptr, const VpnConfigData &config)
+{
+    if (ptr == 0) {
+        return NetManagerStandard::NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+    }
+    auto vpnConfig = ConvertToVpnConfig(config);
+    if (vpnConfig == nullptr) {
+        return NetManagerStandard::NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+    }
+    return NetManagerStandard::NetworkVpnClient::GetInstance().UpdateVpnConfig(vpnConfig, config.update_fields);
+}
+
 int32_t Protect(const int64_t ptr, const int32_t socketFd)
 {
     if (ptr == 0) {

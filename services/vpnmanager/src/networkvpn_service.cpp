@@ -888,6 +888,75 @@ int32_t NetworkVpnService::SetUpVpn(const VpnConfigRawData& configData, bool isV
     return SetUpVpnInternal(configData, isVpnExtCall, isInternalChannel, &tunFd);
 }
 
+std::shared_ptr<NetVpnImpl> NetworkVpnService::GetUpdateVpnTarget(const VpnConfig &config)
+{
+#ifdef SUPPORT_SYSVPN
+    if (!config.vpnId_.empty()) {
+        auto iter = vpnObjMap_.find(config.vpnId_);
+        return iter == vpnObjMap_.end() ? nullptr : iter->second;
+    }
+    return vpnObj_;
+#else
+    return config.vpnId_.empty() ? vpnObj_ : nullptr;
+#endif // SUPPORT_SYSVPN
+}
+
+int32_t NetworkVpnService::ValidateUpdateVpnTarget(const std::shared_ptr<NetVpnImpl> &target)
+{
+    if (target == nullptr || !target->IsVpnConnecting()) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig target VPN does not exist or is disconnected");
+        return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+    }
+    if (!target->IsConfigUpdateSupported()) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig target is not a TUN VPN");
+        return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+    }
+    if (!target->IsVpnExtCall() || target->GetCallingUid() != IPCSkeleton::GetCallingUid() ||
+        target->GetCallingPid() != IPCSkeleton::GetCallingPid()) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig caller is not VPN creator");
+        return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+    }
+    return NETMANAGER_EXT_SUCCESS;
+}
+
+int32_t NetworkVpnService::UpdateVpnConfig(const VpnConfigRawData &configData, uint32_t updateMask)
+{
+    VpnConfig config;
+    if (!configData.ToVpnConfig(config) || (updateMask & ~VPN_CONFIG_UPDATE_ALL) != 0) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig config data or update mask is invalid");
+        return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+    }
+    std::string vpnBundleName = GetBundleName();
+    if (!CheckSystemCall(vpnBundleName)) {
+        return NETMANAGER_EXT_ERR_NOT_SYSTEM_CALL;
+    }
+    if (!CheckVpnPermission(vpnBundleName)) {
+        return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
+    }
+    if (OHOS::system::GetBoolParameter("persist.edm.vpn_disable", false)) {
+        NETMGR_EXT_LOG_E("persist.edm.vpn_disable disallowed updating vpn");
+        return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
+    }
+
+    std::unique_lock<ffrt::shared_mutex> lock(netVpnMutex_);
+    auto target = GetUpdateVpnTarget(config);
+    int32_t ret = ValidateUpdateVpnTarget(target);
+    if (ret != NETMANAGER_EXT_SUCCESS) {
+        return ret;
+    }
+    auto currentConfig = target->GetVpnConfig();
+    if (currentConfig == nullptr) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig current configuration is null");
+        return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+    }
+    auto effectiveConfig = sptr<VpnConfig>::MakeSptr(*currentConfig);
+    if (effectiveConfig == nullptr) {
+        return NETMANAGER_EXT_ERR_INTERNAL;
+    }
+    MergeVpnConfigForUpdate(*effectiveConfig, config, updateMask);
+    return target->UpdateVpnConfig(effectiveConfig);
+}
+
 int32_t NetworkVpnService::SetUpVpnInternal(const VpnConfigRawData& configData, bool isVpnExtCall,
     bool isInternalChannel, int *tunFd)
 {
@@ -911,6 +980,7 @@ int32_t NetworkVpnService::SetUpVpnInternal(const VpnConfigRawData& configData, 
         NETMGR_EXT_LOG_E("SetUpVpn register internal callback fail.");
         return NETMANAGER_EXT_ERR_INTERNAL;
     }
+    vpnObj->SetVpnExtCall(isVpnExtCall);
 #ifdef SUPPORT_SYSVPN
     int32_t vpnType = 0;
     if (isInternalChannel) {
@@ -922,6 +992,9 @@ int32_t NetworkVpnService::SetUpVpnInternal(const VpnConfigRawData& configData, 
             CreateVpnTrace(vpnBundleName, OPERATOR_SETUP_VPN_ABNORMAL, VPN_CONNECT_CODE_INIT_MULTI_ERROR, config));
         ReportVpnTrace(vpnTraceList);
         return NETMANAGER_EXT_ERR_INTERNAL;
+    }
+    if (vpnObj->multiVpnInfo_ != nullptr) {
+        vpnObj->multiVpnInfo_->isVpnExtCall = isVpnExtCall;
     }
 #endif // SUPPORT_SYSVPN
     ret = vpnObj->SetUp(isInternalChannel);

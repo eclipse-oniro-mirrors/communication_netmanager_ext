@@ -48,6 +48,11 @@ public:
     virtual bool IsInternalVpn() = 0;
     virtual int32_t SetUp(bool isInternalChannel = false) = 0;
     virtual int32_t Destroy() = 0;
+    virtual bool IsConfigUpdateSupported() const
+    {
+        return false;
+    }
+    virtual int32_t UpdateVpnConfig(const sptr<VpnConfig> &config);
 #ifdef SUPPORT_SYSVPN
     virtual int32_t GetVpnCertData(const int32_t certType, std::vector<int8_t> &certData);
     virtual int32_t GetConnectedSysVpnConfig(sptr<SysVpnConfig> &sysVpnConfig);
@@ -102,10 +107,23 @@ public:
     {
         return pid_;
     }
+    inline void SetVpnExtCall(bool isVpnExtCall)
+    {
+        isVpnExtCall_ = isVpnExtCall;
+    }
+    inline bool IsVpnExtCall() const
+    {
+        return isVpnExtCall_;
+    }
     bool IsAppUidInWhiteList(int32_t callingUid, int32_t appUid);
 
 protected:
     bool UpdateNetLinkInfo();
+    int32_t BuildNetLinkInfo(const VpnConfig &config, sptr<NetLinkInfo> &linkInfo,
+        bool &dnsIpv4Enable, bool &dnsIpv6Enable, bool useEffectiveAddresses = true,
+        bool strictDnsValidation = false);
+    int32_t BuildUidRanges(const VpnConfig &config, std::vector<int32_t> &beginUids,
+        std::vector<int32_t> &endUids);
     void UpdateAddress(sptr<NetLinkInfo>& linkInfo);
     bool RegisterNetSupplier(NetConnClient &netConnClientIns, bool isInternalChannel = false);
     void UnregisterNetSupplier(NetConnClient &netConnClientIns);
@@ -121,19 +139,55 @@ protected:
     uint32_t GetNetSupplierId() const;
 
 private:
+    struct VpnConfigUpdateContext {
+        sptr<NetLinkInfo> oldLinkInfo;
+        sptr<NetLinkInfo> newLinkInfo;
+        bool oldDnsIpv4 = false;
+        bool oldDnsIpv6 = false;
+        bool newDnsIpv4 = false;
+        bool newDnsIpv6 = false;
+        std::vector<int32_t> newBeginUids;
+        std::vector<int32_t> newEndUids;
+        std::vector<int32_t> newOnlyBegin;
+        std::vector<int32_t> newOnlyEnd;
+        std::vector<int32_t> oldOnlyBegin;
+        std::vector<int32_t> oldOnlyEnd;
+    };
+
+    struct VpnConfigUpdateAttempts {
+        bool addNewUids = false;
+        bool updateLinkInfo = false;
+        bool updateDnsFamily = false;
+        bool deleteOldUids = false;
+    };
+
     void DelNetLinkInfo(NetConnClient &netConnClientIns);
     void AdjustRouteInfo(Route &route);
+    void AdjustRouteInfo(Route &route, bool acceptIpv6) const;
     void UpdateDnsFamilyCapability(const sptr<NetLinkInfo> &linkInfo);
-    void SetIpv4DefaultRoute(Route &ipv4DefaultRoute);
-    void SetIpv6DefaultRoute(Route &ipv6DefaultRoute);
+    void BuildNetLinkAddresses(const VpnConfig &config, sptr<NetLinkInfo> &linkInfo, bool useEffectiveAddresses);
+    void BuildNetLinkRoutes(const VpnConfig &config, const sptr<NetLinkInfo> &linkInfo);
+    void CalculateDnsFamilyCapability(const VpnConfig &config, const sptr<NetLinkInfo> &linkInfo,
+        bool &dnsIpv4Enable, bool &dnsIpv6Enable) const;
+    int32_t BuildNetLinkDns(const VpnConfig &config, const sptr<NetLinkInfo> &linkInfo,
+        bool strictDnsValidation) const;
+    void BuildNetLinkDomains(const VpnConfig &config, const sptr<NetLinkInfo> &linkInfo) const;
+    int32_t PrepareVpnConfigUpdate(const VpnConfig &config, VpnConfigUpdateContext &context);
+    int32_t ApplyVpnConfigUpdate(const VpnConfigUpdateContext &context, VpnConfigUpdateAttempts &attempts);
+    void RollbackVpnConfigUpdate(const VpnConfigUpdateContext &context,
+        const VpnConfigUpdateAttempts &attempts);
+    void CommitVpnConfigUpdate(const sptr<VpnConfig> &config, VpnConfigUpdateContext &context);
+    void SetIpv4DefaultRoute(Route &ipv4DefaultRoute) const;
+    void SetIpv6DefaultRoute(Route &ipv6DefaultRoute) const;
 
     void GenerateUidRangesByAcceptedApps(const std::set<int32_t> &uids, std::vector<int32_t> &beginUids,
                                          std::vector<int32_t> &endUids);
     void GenerateUidRangesByRefusedApps(int32_t userId, const std::set<int32_t> &uids, std::vector<int32_t> &beginUids,
                                         std::vector<int32_t> &endUids);
     std::set<int32_t> GetAppsUids(int32_t userId, const std::vector<std::string> &applications);
-    int32_t GenerateUidRanges(int32_t userId, std::vector<int32_t> &beginUids, std::vector<int32_t> &endUids);
-    std::string ConvertVpnIpv4Address(uint32_t addressIpv4);
+    int32_t GenerateUidRanges(const VpnConfig &config, int32_t userId,
+        std::vector<int32_t> &beginUids, std::vector<int32_t> &endUids);
+    std::string ConvertVpnIpv4Address(uint32_t addressIpv4) const;
     uint32_t GetVpnInterffaceToId(const std::string &ifName);
 #ifdef SUPPORT_SYSVPN
     void ProcessUpRules(bool isUp);
@@ -150,6 +204,7 @@ private:
     std::vector<int32_t> activeUserIds_;
     bool isVpnConnecting_ = false;
     bool isInternalChannel_ = false;
+    bool isVpnExtCall_ = false;
 
     int32_t netId_ = -1;
     uint32_t netSupplierId_ = 0;

@@ -23,6 +23,7 @@
 #include "protect_context_ext.h"
 #include "protect_process_net_context_ext.h"
 #include "setup_context_ext.h"
+#include "update_context_ext.h"
 #include "vpn_exec_ext.h"
 
 namespace OHOS {
@@ -46,6 +47,16 @@ void ExecSetUp(napi_env env, void *data)
 void SetUpCallback(napi_env env, napi_status status, void *data)
 {
     BaseAsyncWork::AsyncWorkCallback<SetUpContext, VpnExecExt::SetUpCallback>(env, status, data);
+}
+
+void ExecUpdateVpnConfig(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<UpdateContext, VpnExecExt::ExecUpdateVpnConfig>(env, data);
+}
+
+void UpdateVpnConfigCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<UpdateContext, VpnExecExt::UpdateVpnConfigCallback>(env, status, data);
 }
 
 void ExecProtect(napi_env env, void *data)

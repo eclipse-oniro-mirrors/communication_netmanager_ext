@@ -359,7 +359,7 @@ HWTEST_F(NetVpnImplTest, GenerateUidRanges, TestSize.Level1)
     netVpnImpl_->vpnConfig_->acceptedApplications_ = {"com.baidu.searchbox", "com.quark.browser"};
     int32_t userId = 0;
     netVpnImpl_->vpnConfig_->refusedApplications_ = {"com.qq.reader", "com.tencent.mm"};
-    int32_t result = netVpnImpl_->GenerateUidRanges(userId, beginUids, endUids);
+    int32_t result = netVpnImpl_->GenerateUidRanges(*netVpnImpl_->vpnConfig_, userId, beginUids, endUids);
     EXPECT_EQ(result, NETMANAGER_EXT_SUCCESS);
 }
 

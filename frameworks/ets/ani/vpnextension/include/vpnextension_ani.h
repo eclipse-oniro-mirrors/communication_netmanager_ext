@@ -40,6 +40,7 @@ int32_t UpdateVpnAuthorizedState(const rust::String &bundleName, bool &state);
 int32_t CreateVpnConnection(AniEnv **env, AniObject *contextObj, int64_t &ptr);
 int32_t DestroyVpnConnection(const int64_t ptr);
 int32_t Create(const int64_t ptr, const VpnConfigData &config, int32_t &fd);
+int32_t UpdateVpnConfig(const int64_t ptr, const VpnConfigData &config);
 int32_t Protect(const int64_t ptr, const int32_t socketFd);
 int32_t DestroyVpn(const int64_t ptr, const rust::String &vpnId);
 int32_t ProtectProcessNet(const int64_t ptr);

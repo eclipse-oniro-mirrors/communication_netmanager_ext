@@ -24,6 +24,46 @@ constexpr uint32_t APP_MAX_SIZE = 256;
 constexpr uint32_t ROUTE_MAX_SIZE = 10000;
 constexpr uint32_t ADDR_MAX_SIZE = 2000;
 }
+
+void MergeVpnConfigForUpdate(VpnConfig &target, const VpnConfig &update, uint32_t updateMask)
+{
+    target.vpnId_ = update.vpnId_;
+    target.addresses_ = update.addresses_;
+    if ((updateMask & VPN_CONFIG_UPDATE_ROUTES) != 0) {
+        target.routes_ = update.routes_;
+    }
+    if ((updateMask & VPN_CONFIG_UPDATE_DNS_ADDRESSES) != 0) {
+        target.dnsAddresses_ = update.dnsAddresses_;
+    }
+    if ((updateMask & VPN_CONFIG_UPDATE_SEARCH_DOMAINS) != 0) {
+        target.searchDomains_ = update.searchDomains_;
+    }
+    if ((updateMask & VPN_CONFIG_UPDATE_MTU) != 0) {
+        target.mtu_ = update.mtu_;
+    }
+    if ((updateMask & VPN_CONFIG_UPDATE_ACCEPT_IPV4) != 0) {
+        target.isAcceptIPv4_ = update.isAcceptIPv4_;
+    }
+    if ((updateMask & VPN_CONFIG_UPDATE_ACCEPT_IPV6) != 0) {
+        target.isAcceptIPv6_ = update.isAcceptIPv6_;
+    }
+    if ((updateMask & VPN_CONFIG_UPDATE_IS_INTERNAL) != 0) {
+        target.isLegacy_ = update.isLegacy_;
+    }
+    if ((updateMask & VPN_CONFIG_UPDATE_IS_BLOCKING) != 0) {
+        target.isBlocking_ = update.isBlocking_;
+    }
+    if ((updateMask & VPN_CONFIG_UPDATE_LOCAL_NETWORK_ROUTED) != 0) {
+        target.isLocalNetworkRouted_ = update.isLocalNetworkRouted_;
+    }
+    if ((updateMask & VPN_CONFIG_UPDATE_TRUSTED_APPLICATIONS) != 0) {
+        target.acceptedApplications_ = update.acceptedApplications_;
+    }
+    if ((updateMask & VPN_CONFIG_UPDATE_BLOCKED_APPLICATIONS) != 0) {
+        target.refusedApplications_ = update.refusedApplications_;
+    }
+}
+
 bool VpnConfig::Marshalling(Parcel &parcel) const
 {
     bool allOK = parcel.WriteString(vpnId_) &&

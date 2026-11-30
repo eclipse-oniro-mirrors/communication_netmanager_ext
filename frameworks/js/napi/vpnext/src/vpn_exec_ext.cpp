@@ -91,6 +91,21 @@ bool ExecSetUp(SetUpContext *context)
     return true;
 }
 
+bool ExecUpdateVpnConfig(UpdateContext *context)
+{
+    auto vpnClient = GetVpnConnectionInstance(context);
+    if (vpnClient == nullptr) {
+        NETMANAGER_EXT_LOGE("vpnClient is nullptr");
+        return false;
+    }
+    int32_t result = vpnClient->UpdateVpnConfig(context->vpnConfig_, context->updateMask_);
+    if (result != NETMANAGER_EXT_SUCCESS) {
+        context->SetErrorCode(result);
+        return false;
+    }
+    return true;
+}
+
 bool ExecProtect(ProtectContext *context)
 {
     auto hiAppEventReport = std::make_shared<HiAppEventReport>("NetworkKit", "VpnProtect");
@@ -174,6 +189,11 @@ napi_value PrepareCallback(PrepareContext *context)
 napi_value SetUpCallback(SetUpContext *context)
 {
     return NapiUtils::CreateInt32(context->GetEnv(), context->fd_);
+}
+
+napi_value UpdateVpnConfigCallback(UpdateContext *context)
+{
+    return NapiUtils::CreateInt32(context->GetEnv(), NETMANAGER_EXT_SUCCESS);
 }
 
 napi_value ProtectCallback(ProtectContext *context)

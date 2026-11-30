@@ -48,6 +48,9 @@ ohos_unittest("vpn_manager_test") {
     # image whose SO lacks newer NetworkVpnClient symbols (e.g. GetTunIfName), which
     # makes the whole test process fail to relocate at startup
     "$NETMANAGER_EXT_ROOT/frameworks/native/netvpnclient/src/networkvpn_client.cpp",
+    # Keep helpers used by the directly compiled client in the test binary too.
+    # Otherwise an older device image may not provide the new helper symbol.
+    "$NETMANAGER_EXT_ROOT/frameworks/native/netvpnclient/src/vpn_config.cpp",
   ]
 
   include_dirs = [
@@ -69,6 +72,7 @@ ohos_unittest("vpn_manager_test") {
   ldflags = [
     "-Wl,--wrap=_ZN4OHOS18NetManagerStandard16NetsysController29SetNetworkDnsFamilyCapabilityEtbb",
     "-Wl,--wrap=_ZN4OHOS18NetManagerStandard16NetsysController14NetworkAddUidsEiRKNSt3__h6vectorIiNS2_9allocatorIiEEEES8_j",
+    "-Wl,--wrap=_ZN4OHOS18NetManagerStandard16NetsysController14NetworkDelUidsEiRKNSt3__h6vectorIiNS2_9allocatorIiEEEES8_j",
   ]
 
   deps = [

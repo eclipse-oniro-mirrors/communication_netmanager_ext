@@ -161,10 +161,10 @@ HWTEST_F(NetVpnImplTest, GenerateUidRanges001, TestSize.Level1)
     std::vector<int32_t> endUids;
     netVpnImpl_->userId_ = AppExecFwk::Constants::INVALID_USERID;
     int32_t userId = AppExecFwk::Constants::INVALID_USERID;
-    int32_t result = netVpnImpl_->GenerateUidRanges(userId, beginUids, endUids);
+    int32_t result = netVpnImpl_->GenerateUidRanges(*netVpnImpl_->vpnConfig_, userId, beginUids, endUids);
     EXPECT_EQ(result, NETMANAGER_EXT_SUCCESS);
     netVpnImpl_->vpnConfig_->refusedApplications_ = {"com.openharmony.test"};
-    result = netVpnImpl_->GenerateUidRanges(userId, beginUids, endUids);
+    result = netVpnImpl_->GenerateUidRanges(*netVpnImpl_->vpnConfig_, userId, beginUids, endUids);
     EXPECT_EQ(result, NETMANAGER_EXT_SUCCESS);
 }
 

@@ -157,6 +157,8 @@ public:
     int32_t SetUpVpn(const VpnConfigRawData &configData,
         bool isVpnExtCall, bool isInternalChannel, int &tunFd) override;
 
+    int32_t UpdateVpnConfig(const VpnConfigRawData &configData, uint32_t updateMask) override;
+
     /**
      * protect vpn tunnel
      */
@@ -358,6 +360,8 @@ private:
     void SetUpVpnExt(std::string &vpnBundleName, std::shared_ptr<NetVpnImpl> &vpnObj, VpnConfig &config);
     int32_t SetUpVpnInternal(const VpnConfigRawData &configData, bool isVpnExtCall, bool isInternalChannel,
         int *tunFd);
+    std::shared_ptr<NetVpnImpl> GetUpdateVpnTarget(const VpnConfig &config);
+    int32_t ValidateUpdateVpnTarget(const std::shared_ptr<NetVpnImpl> &target);
     int32_t FetchVpnInterfaceFd(const std::string &vpnId, const std::string &ifName);
     int32_t HoldVpnInterfaceFd(const std::string &vpnId, int32_t fd, int32_t &ipcFd);
     void StoreHeldVpnFd(const std::string &vpnId, int32_t fd);

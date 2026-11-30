@@ -43,8 +43,10 @@ public:
     sptr<SysVpnConfig> sysVpnConfig_ = nullptr;
 #endif // SUPPORT_SYSVPN
 
+protected:
+    bool ParseVpnConfig(napi_value *params, bool allowSysVpn = true);
+
 private:
-    bool ParseVpnConfig(napi_value *params);
     bool ParseAddrRouteParams(napi_value config);
     bool ParseChoiceableParams(napi_value config);
 };

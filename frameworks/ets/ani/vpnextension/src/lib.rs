@@ -36,6 +36,7 @@ ani_rs::ani_constructor! {
     class "@ohos.net.vpnExtension.vpnExtension.VpnConnectionInner"
     [
         "createSync": vpnext::create,
+        "updateVpnConfigSync": vpnext::update_vpn_config,
         "generateVpnIdSync": vpnext::generate_vpn_id,
         "protectSync": vpnext::protect,
         "destroySync": vpnext::destroy,

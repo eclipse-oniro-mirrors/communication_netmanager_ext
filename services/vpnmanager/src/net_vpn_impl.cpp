@@ -16,6 +16,7 @@
 #include "net_vpn_impl.h"
 
 #include <algorithm>
+#include <cctype>
 #include <list>
 
 #include "bundle_mgr_client.h"
@@ -41,6 +42,9 @@ namespace NetManagerStandard {
 namespace {
 constexpr int32_t INVALID_UID = -1;
 constexpr int32_t IPV4_NET_MASK_MAX_LENGTH = 32;
+constexpr int32_t IPV6_NET_MASK_MAX_LENGTH = 128;
+constexpr int32_t VPN_MTU_MIN = 576;
+constexpr int32_t VPN_MTU_MAX = 1500;
 constexpr const char *IPV4_DEFAULT_ROUTE_ADDR = "0.0.0.0";
 constexpr const char *IPV6_DEFAULT_ROUTE_ADDR = "fe80::";
 constexpr int32_t BITS_24 = 24;
@@ -51,6 +55,139 @@ constexpr const char *PPP_CARD_NAME = "ppp-vpn";
 constexpr const char *XFRM_CARD_NAME = "xfrm-vpn";
 constexpr const char *MULTI_TUN_CARD_NAME = "multitun-vpn";
 constexpr const char *INNER_CHL_NAME = "inner-chl";
+
+using UidRange = std::pair<int32_t, int32_t>;
+
+std::vector<UidRange> NormalizeUidRangeRules(const std::vector<int32_t> &beginUids,
+    const std::vector<int32_t> &endUids)
+{
+    std::vector<UidRange> ranges;
+    for (size_t i = 0; i < std::min(beginUids.size(), endUids.size()); ++i) {
+        if (beginUids[i] <= endUids[i]) {
+            ranges.emplace_back(beginUids[i], endUids[i]);
+        }
+    }
+    std::sort(ranges.begin(), ranges.end());
+    ranges.erase(std::unique(ranges.begin(), ranges.end()), ranges.end());
+    return ranges;
+}
+
+void SubtractUidRangeRules(const std::vector<int32_t> &sourceBegin, const std::vector<int32_t> &sourceEnd,
+    const std::vector<UidRange> &excluded, std::vector<int32_t> &resultBegin, std::vector<int32_t> &resultEnd)
+{
+    auto source = NormalizeUidRangeRules(sourceBegin, sourceEnd);
+    for (const auto &range : source) {
+        if (!std::binary_search(excluded.begin(), excluded.end(), range)) {
+            resultBegin.emplace_back(range.first);
+            resultEnd.emplace_back(range.second);
+        }
+    }
+}
+
+bool HasWhitespace(const std::string &value)
+{
+    return std::any_of(value.begin(), value.end(),
+        [](unsigned char ch) { return std::isspace(ch) != 0; });
+}
+
+bool IsAddressFamilyConsistent(const INetAddr &address, bool isIpv4)
+{
+    auto expectedFamily = isIpv4 ? INetAddr::IpType::IPV4 : INetAddr::IpType::IPV6;
+    return (address.family_ == INetAddr::IpType::UNKNOWN || address.family_ == expectedFamily) &&
+        (address.type_ == INetAddr::IpType::UNKNOWN || address.type_ == expectedFamily);
+}
+
+bool IsAddressValidForUpdate(const INetAddr &address, const VpnConfig &config)
+{
+    bool isIpv4 = CommonUtils::IsValidIPV4(address.address_);
+    bool isIpv6 = CommonUtils::IsValidIPV6(address.address_);
+    if ((!isIpv4 && !isIpv6) || address.prefixlen_ == 0 ||
+        !IsAddressFamilyConsistent(address, isIpv4)) {
+        return false;
+    }
+    if (isIpv4) {
+        return config.isAcceptIPv4_ && address.prefixlen_ <= IPV4_NET_MASK_MAX_LENGTH;
+    }
+    return config.isAcceptIPv6_ && address.prefixlen_ <= IPV6_NET_MASK_MAX_LENGTH;
+}
+
+bool IsRouteValidForUpdate(const Route &route, const VpnConfig &config, const std::string &ifName)
+{
+    bool isIpv4 = CommonUtils::IsValidIPV4(route.destination_.address_);
+    bool isIpv6 = CommonUtils::IsValidIPV6(route.destination_.address_);
+    if ((!isIpv4 && !isIpv6) || !IsAddressFamilyConsistent(route.destination_, isIpv4) ||
+        (!route.iface_.empty() && route.iface_ != ifName)) {
+        return false;
+    }
+    if ((isIpv4 && (!config.isAcceptIPv4_ || route.destination_.prefixlen_ > IPV4_NET_MASK_MAX_LENGTH)) ||
+        (isIpv6 && (!config.isAcceptIPv6_ || route.destination_.prefixlen_ > IPV6_NET_MASK_MAX_LENGTH))) {
+        return false;
+    }
+    if (route.gateway_.address_.empty()) {
+        return true;
+    }
+    bool gatewayValid = isIpv4 ? CommonUtils::IsValidIPV4(route.gateway_.address_)
+                               : CommonUtils::IsValidIPV6(route.gateway_.address_);
+    return gatewayValid && IsAddressFamilyConsistent(route.gateway_, isIpv4);
+}
+
+bool AreImmutableFieldsValid(const VpnConfig &oldConfig, const VpnConfig &newConfig)
+{
+    return newConfig.vpnId_ == oldConfig.vpnId_ && newConfig.isLegacy_ == oldConfig.isLegacy_ &&
+        newConfig.isMetered_ == oldConfig.isMetered_ && newConfig.isBlocking_ == oldConfig.isBlocking_ &&
+        newConfig.isLocalNetworkRouted_ == oldConfig.isLocalNetworkRouted_;
+}
+
+bool AreUpdateAddressesValid(const VpnConfig &config)
+{
+    bool hasIpv4Address = false;
+    bool hasIpv6Address = false;
+    for (const auto &address : config.addresses_) {
+        if (!IsAddressValidForUpdate(address, config)) {
+            return false;
+        }
+        hasIpv4Address = hasIpv4Address || CommonUtils::IsValidIPV4(address.address_);
+        hasIpv6Address = hasIpv6Address || CommonUtils::IsValidIPV6(address.address_);
+    }
+    return (!config.isAcceptIPv4_ || hasIpv4Address) && (!config.isAcceptIPv6_ || hasIpv6Address);
+}
+
+bool AreUpdateDnsAddressesValid(const VpnConfig &config)
+{
+    return std::all_of(config.dnsAddresses_.begin(), config.dnsAddresses_.end(), [&config](const std::string &dns) {
+        bool isIpv4 = CommonUtils::IsValidIPV4(dns);
+        bool isIpv6 = CommonUtils::IsValidIPV6(dns);
+        return (isIpv4 && config.isAcceptIPv4_) || (isIpv6 && config.isAcceptIPv6_);
+    });
+}
+
+bool AreUpdateNamesValid(const VpnConfig &config)
+{
+    auto invalidString = [](const std::string &value) {
+        return value.empty() || HasWhitespace(value);
+    };
+    return std::none_of(config.searchDomains_.begin(), config.searchDomains_.end(), invalidString) &&
+        std::none_of(config.acceptedApplications_.begin(), config.acceptedApplications_.end(), invalidString) &&
+        std::none_of(config.refusedApplications_.begin(), config.refusedApplications_.end(), invalidString);
+}
+
+bool IsUpdateConfigValid(const VpnConfig &oldConfig, const VpnConfig &newConfig, const std::string &ifName)
+{
+    if (newConfig.addresses_.empty() || (!newConfig.isAcceptIPv4_ && !newConfig.isAcceptIPv6_) ||
+        newConfig.mtu_ < VPN_MTU_MIN || newConfig.mtu_ > VPN_MTU_MAX ||
+        !AreImmutableFieldsValid(oldConfig, newConfig) ||
+        (!newConfig.acceptedApplications_.empty() && !newConfig.refusedApplications_.empty())) {
+        return false;
+    }
+    if (!AreUpdateAddressesValid(newConfig) || !AreUpdateDnsAddressesValid(newConfig) ||
+        !AreUpdateNamesValid(newConfig)) {
+        return false;
+    }
+    return std::none_of(newConfig.routes_.begin(), newConfig.routes_.end(),
+        [&newConfig, &ifName](const Route &route) {
+            return !IsRouteValidForUpdate(route, newConfig, ifName);
+        });
+}
 } // namespace
 
 NetVpnImpl::NetVpnImpl(sptr<VpnConfig> config, const std::string &pkg, int32_t userId, std::vector<int32_t> &activeUserIds)
@@ -183,6 +320,110 @@ int32_t NetVpnImpl::NetworkDelUids()
         beginUids_, endUids_, 0);
 }
 
+int32_t NetVpnImpl::UpdateVpnConfig(const sptr<VpnConfig> &config)
+{
+    if (config == nullptr || vpnConfig_ == nullptr || !isVpnConnecting_) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig invalid vpn state or config");
+        return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+    }
+    if (!IsUpdateConfigValid(*vpnConfig_, *config, GetInterfaceName())) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig configuration validation failed");
+        return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+    }
+
+    VpnConfigUpdateContext context;
+    int32_t result = PrepareVpnConfigUpdate(*config, context);
+    if (result != NETMANAGER_EXT_SUCCESS) {
+        return result;
+    }
+    VpnConfigUpdateAttempts attempts;
+    result = ApplyVpnConfigUpdate(context, attempts);
+    if (result != NETMANAGER_SUCCESS) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig failed, start rollback, error:%{public}d", result);
+        RollbackVpnConfigUpdate(context, attempts);
+        return NETMANAGER_EXT_ERR_INTERNAL;
+    }
+    CommitVpnConfigUpdate(config, context);
+    NETMGR_EXT_LOG_I("UpdateVpnConfig success, address:%{public}zu route:%{public}zu dns:%{public}zu",
+        config->addresses_.size(), config->routes_.size(), config->dnsAddresses_.size());
+    return NETMANAGER_EXT_SUCCESS;
+}
+
+int32_t NetVpnImpl::PrepareVpnConfigUpdate(const VpnConfig &config, VpnConfigUpdateContext &context)
+{
+    if (BuildNetLinkInfo(*vpnConfig_, context.oldLinkInfo, context.oldDnsIpv4, context.oldDnsIpv6, true, false) !=
+        NETMANAGER_EXT_SUCCESS ||
+        BuildNetLinkInfo(config, context.newLinkInfo, context.newDnsIpv4, context.newDnsIpv6, false, true) !=
+        NETMANAGER_EXT_SUCCESS) {
+        return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
+    }
+    if (BuildUidRanges(config, context.newBeginUids, context.newEndUids) != NETMANAGER_EXT_SUCCESS) {
+        return NETMANAGER_EXT_ERR_INTERNAL;
+    }
+    auto oldUidRanges = NormalizeUidRangeRules(beginUids_, endUids_);
+    auto newUidRanges = NormalizeUidRangeRules(context.newBeginUids, context.newEndUids);
+    SubtractUidRangeRules(context.newBeginUids, context.newEndUids, oldUidRanges,
+        context.newOnlyBegin, context.newOnlyEnd);
+    SubtractUidRangeRules(beginUids_, endUids_, newUidRanges, context.oldOnlyBegin, context.oldOnlyEnd);
+    return NETMANAGER_EXT_SUCCESS;
+}
+
+int32_t NetVpnImpl::ApplyVpnConfigUpdate(const VpnConfigUpdateContext &context,
+    VpnConfigUpdateAttempts &attempts)
+{
+    auto &netsys = NetsysController::GetInstance();
+    int32_t result = NETMANAGER_SUCCESS;
+    if (!context.newOnlyBegin.empty()) {
+        attempts.addNewUids = true;
+        result = netsys.NetworkAddUids(netId_, context.newOnlyBegin, context.newOnlyEnd, priorityId_);
+    }
+    if (result == NETMANAGER_SUCCESS) {
+        attempts.updateLinkInfo = true;
+        result = NetManagerCenter::GetInstance().UpdateNetLinkInfo(netSupplierId_, context.newLinkInfo);
+    }
+    if (result == NETMANAGER_SUCCESS) {
+        attempts.updateDnsFamily = true;
+        result = netsys.SetNetworkDnsFamilyCapability(
+            static_cast<uint16_t>(netId_), context.newDnsIpv4, context.newDnsIpv6);
+    }
+    if (result == NETMANAGER_SUCCESS && !context.oldOnlyBegin.empty()) {
+        attempts.deleteOldUids = true;
+        result = netsys.NetworkDelUids(netId_, context.oldOnlyBegin, context.oldOnlyEnd, priorityId_);
+    }
+    return result;
+}
+
+void NetVpnImpl::RollbackVpnConfigUpdate(const VpnConfigUpdateContext &context,
+    const VpnConfigUpdateAttempts &attempts)
+{
+    auto &netsys = NetsysController::GetInstance();
+    if (attempts.deleteOldUids && netsys.NetworkAddUids(
+        netId_, context.oldOnlyBegin, context.oldOnlyEnd, priorityId_) != NETMANAGER_SUCCESS) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig rollback old UID ranges failed");
+    }
+    if (attempts.updateDnsFamily && netsys.SetNetworkDnsFamilyCapability(
+        static_cast<uint16_t>(netId_), context.oldDnsIpv4, context.oldDnsIpv6) != NETMANAGER_SUCCESS) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig rollback DNS family capability failed");
+    }
+    if (attempts.updateLinkInfo && NetManagerCenter::GetInstance().UpdateNetLinkInfo(
+        netSupplierId_, context.oldLinkInfo) != NETMANAGER_SUCCESS) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig rollback NetLinkInfo failed");
+    }
+    if (attempts.addNewUids && netsys.NetworkDelUids(
+        netId_, context.newOnlyBegin, context.newOnlyEnd, priorityId_) != NETMANAGER_SUCCESS) {
+        NETMGR_EXT_LOG_E("UpdateVpnConfig rollback new UID ranges failed");
+    }
+}
+
+void NetVpnImpl::CommitVpnConfigUpdate(const sptr<VpnConfig> &config, VpnConfigUpdateContext &context)
+{
+    vpnConfig_ = config;
+    beginUids_ = std::move(context.newBeginUids);
+    endUids_ = std::move(context.newEndUids);
+    dnsIpv4Enable_ = context.newDnsIpv4;
+    dnsIpv6Enable_ = context.newDnsIpv6;
+}
+
 uint32_t NetVpnImpl::GetNetSupplierId() const
 {
     return netSupplierId_;
@@ -279,16 +520,11 @@ int32_t NetVpnImpl::SetUp(bool isInternalChannel)
 
 void NetVpnImpl::SetAllUidRanges()
 {
-    if (userId_ != 0) {
-        GenerateUidRanges(userId_, beginUids_, endUids_);
+    beginUids_.clear();
+    endUids_.clear();
+    if (vpnConfig_ != nullptr) {
+        BuildUidRanges(*vpnConfig_, beginUids_, endUids_);
     }
-    for (auto &elem : activeUserIds_) {
-        GenerateUidRanges(elem, beginUids_, endUids_);
-    }
-#ifdef ENABLE_VPN_FOR_USER0
-    GenerateUidRanges(0, beginUids_, endUids_);
-    GenerateUidRanges(1, beginUids_, endUids_);
-#endif
 }
 
 int32_t NetVpnImpl::ResumeUids()
@@ -451,53 +687,129 @@ bool NetVpnImpl::UpdateNetLinkInfo()
         NETMGR_EXT_LOG_E("vpnConfig_ is nullptr");
         return false;
     }
-    sptr<NetLinkInfo> linkInfo = new (std::nothrow) NetLinkInfo();
-    if (linkInfo == nullptr) {
-        NETMGR_EXT_LOG_E("linkInfo is nullptr");
+    sptr<NetLinkInfo> linkInfo;
+    bool dnsIpv4Enable = false;
+    bool dnsIpv6Enable = false;
+    if (BuildNetLinkInfo(*vpnConfig_, linkInfo, dnsIpv4Enable, dnsIpv6Enable) != NETMANAGER_EXT_SUCCESS) {
         return false;
     }
+    NetManagerCenter::GetInstance().UpdateNetLinkInfo(netSupplierId_, linkInfo);
+    dnsIpv4Enable_ = dnsIpv4Enable;
+    dnsIpv6Enable_ = dnsIpv6Enable;
+    return true;
+}
+
+int32_t NetVpnImpl::BuildNetLinkInfo(const VpnConfig &config, sptr<NetLinkInfo> &linkInfo,
+    bool &dnsIpv4Enable, bool &dnsIpv6Enable, bool useEffectiveAddresses, bool strictDnsValidation)
+{
+    linkInfo = new (std::nothrow) NetLinkInfo();
+    if (linkInfo == nullptr) {
+        NETMGR_EXT_LOG_E("linkInfo is nullptr");
+        return NETMANAGER_EXT_ERR_INTERNAL;
+    }
     linkInfo->ifaceName_ = GetInterfaceName();
-    linkInfo->isLocalNetworkRouted_ = vpnConfig_->isLocalNetworkRouted_;
-    UpdateAddress(linkInfo);
-    if (vpnConfig_->routes_.empty()) {
-        if (vpnConfig_->isAcceptIPv4_ == true) {
+    linkInfo->isLocalNetworkRouted_ = config.isLocalNetworkRouted_;
+    BuildNetLinkAddresses(config, linkInfo, useEffectiveAddresses);
+    BuildNetLinkRoutes(config, linkInfo);
+    CalculateDnsFamilyCapability(config, linkInfo, dnsIpv4Enable, dnsIpv6Enable);
+    int32_t result = BuildNetLinkDns(config, linkInfo, strictDnsValidation);
+    if (result != NETMANAGER_EXT_SUCCESS) {
+        return result;
+    }
+    BuildNetLinkDomains(config, linkInfo);
+    linkInfo->mtu_ = config.mtu_;
+    return NETMANAGER_EXT_SUCCESS;
+}
+
+void NetVpnImpl::BuildNetLinkAddresses(const VpnConfig &config, sptr<NetLinkInfo> &linkInfo,
+    bool useEffectiveAddresses)
+{
+    if (useEffectiveAddresses) {
+        // Preserve the established setup path. System VPN subclasses obtain
+        // their effective addresses from SysVpnConfig::localAddresses_.
+        UpdateAddress(linkInfo);
+    } else {
+        linkInfo->netAddrList_.assign(config.addresses_.begin(), config.addresses_.end());
+    }
+}
+
+void NetVpnImpl::BuildNetLinkRoutes(const VpnConfig &config, const sptr<NetLinkInfo> &linkInfo)
+{
+    if (config.routes_.empty()) {
+        if (config.isAcceptIPv4_) {
             Route ipv4DefaultRoute;
             SetIpv4DefaultRoute(ipv4DefaultRoute);
             linkInfo->routeList_.emplace_back(ipv4DefaultRoute);
         }
-        if (vpnConfig_->isAcceptIPv6_== true) {
+        if (config.isAcceptIPv6_) {
             Route ipv6DefaultRoute;
             SetIpv6DefaultRoute(ipv6DefaultRoute);
             linkInfo->routeList_.emplace_back(ipv6DefaultRoute);
         }
     } else {
-        linkInfo->routeList_.assign(vpnConfig_->routes_.begin(), vpnConfig_->routes_.end());
+        linkInfo->routeList_.assign(config.routes_.begin(), config.routes_.end());
         for (auto &route : linkInfo->routeList_) {
-            AdjustRouteInfo(route);
+            AdjustRouteInfo(route, config.isAcceptIPv6_);
         }
     }
-    UpdateDnsFamilyCapability(linkInfo);
+}
 
-    for (auto dnsServer : vpnConfig_->dnsAddresses_) {
+void NetVpnImpl::CalculateDnsFamilyCapability(const VpnConfig &config, const sptr<NetLinkInfo> &linkInfo,
+    bool &dnsIpv4Enable, bool &dnsIpv6Enable) const
+{
+    bool hasIpv4Address = std::any_of(linkInfo->netAddrList_.begin(), linkInfo->netAddrList_.end(),
+        [](const INetAddr &address) { return CommonUtils::IsValidIPV4(address.address_); });
+    bool hasIpv6Address = std::any_of(linkInfo->netAddrList_.begin(), linkInfo->netAddrList_.end(),
+        [](const INetAddr &address) { return CommonUtils::IsValidIPV6(address.address_); });
+    bool hasIpv4Route = std::any_of(linkInfo->routeList_.begin(), linkInfo->routeList_.end(),
+        [](const Route &route) {
+            return !route.isExcludedRoute_ && route.rtnType_ == RTN_UNICAST &&
+                CommonUtils::IsValidIPV4(route.destination_.address_);
+        });
+    bool hasIpv6Route = std::any_of(linkInfo->routeList_.begin(), linkInfo->routeList_.end(),
+        [](const Route &route) {
+            return !route.isExcludedRoute_ && route.rtnType_ == RTN_UNICAST &&
+                CommonUtils::IsValidIPV6(route.destination_.address_);
+        });
+    dnsIpv4Enable = config.isAcceptIPv4_ && hasIpv4Address && hasIpv4Route;
+    dnsIpv6Enable = config.isAcceptIPv6_ && hasIpv6Address && hasIpv6Route;
+}
+
+int32_t NetVpnImpl::BuildNetLinkDns(const VpnConfig &config, const sptr<NetLinkInfo> &linkInfo,
+    bool strictDnsValidation) const
+{
+    for (const auto &dnsServer : config.dnsAddresses_) {
         INetAddr dns;
-        if (vpnConfig_->isAcceptIPv4_ == true) {
+        if (!strictDnsValidation) {
+            dns.type_ = config.isAcceptIPv4_ ? INetAddr::IpType::IPV4 : INetAddr::IpType::IPV6;
+            dns.family_ = dns.type_;
+        } else if (CommonUtils::IsValidIPV4(dnsServer)) {
             dns.type_ = INetAddr::IpType::IPV4;
             dns.family_ = INetAddr::IpType::IPV4;
-        } else {
+        } else if (CommonUtils::IsValidIPV6(dnsServer)) {
             dns.type_ = INetAddr::IpType::IPV6;
             dns.family_ = INetAddr::IpType::IPV6;
+        } else {
+            NETMGR_EXT_LOG_E("invalid DNS server");
+            return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
         }
         dns.address_ = dnsServer;
         linkInfo->dnsList_.emplace_back(dns);
         linkInfo->isUserDefinedDnsServer_ = true;
     }
+    return NETMANAGER_EXT_SUCCESS;
+}
 
-    for (auto domain : vpnConfig_->searchDomains_) {
-        linkInfo->domain_.append(domain).append(" ");
+void NetVpnImpl::BuildNetLinkDomains(const VpnConfig &config, const sptr<NetLinkInfo> &linkInfo) const
+{
+    for (const auto &domain : config.searchDomains_) {
+        if (!domain.empty()) {
+            if (!linkInfo->domain_.empty()) {
+                linkInfo->domain_.append(" ");
+            }
+            linkInfo->domain_.append(domain);
+        }
     }
-    linkInfo->mtu_ = vpnConfig_->mtu_;
-    NetManagerCenter::GetInstance().UpdateNetLinkInfo(netSupplierId_, linkInfo);
-    return true;
 }
 
 void NetVpnImpl::UpdateDnsFamilyCapability(const sptr<NetLinkInfo> &linkInfo)
@@ -529,7 +841,7 @@ void NetVpnImpl::UpdateDnsFamilyCapability(const sptr<NetLinkInfo> &linkInfo)
         dnsIpv4Enable_, dnsIpv6Enable_);
 }
 
-void NetVpnImpl::SetIpv4DefaultRoute(Route &ipv4DefaultRoute)
+void NetVpnImpl::SetIpv4DefaultRoute(Route &ipv4DefaultRoute) const
 {
     ipv4DefaultRoute.iface_ = GetInterfaceName();
     ipv4DefaultRoute.destination_.type_ = INetAddr::IPV4;
@@ -538,7 +850,7 @@ void NetVpnImpl::SetIpv4DefaultRoute(Route &ipv4DefaultRoute)
     ipv4DefaultRoute.gateway_.address_ = IPV4_DEFAULT_ROUTE_ADDR;
 }
 
-void NetVpnImpl::SetIpv6DefaultRoute(Route &ipv6DefaultRoute)
+void NetVpnImpl::SetIpv6DefaultRoute(Route &ipv6DefaultRoute) const
 {
     ipv6DefaultRoute.iface_ = GetInterfaceName();
     ipv6DefaultRoute.destination_.type_ = INetAddr::IPV6;
@@ -559,10 +871,15 @@ void NetVpnImpl::DelNetLinkInfo(NetConnClient &netConnClientIns)
 
 void NetVpnImpl::AdjustRouteInfo(Route &route)
 {
+    AdjustRouteInfo(route, vpnConfig_ != nullptr && vpnConfig_->isAcceptIPv6_);
+}
+
+void NetVpnImpl::AdjustRouteInfo(Route &route, bool acceptIpv6) const
+{
     if (route.iface_.empty()) {
         route.iface_ = GetInterfaceName();
     }
-    if (vpnConfig_->isAcceptIPv6_ == true && route.destination_.family_ == INetAddr::IpType::IPV6) {
+    if (acceptIpv6 && route.destination_.family_ == INetAddr::IpType::IPV6) {
         route.destination_.address_ = CommonUtils::GetIpv6Prefix(route.destination_.address_,
             route.destination_.prefixlen_);
     } else {
@@ -652,17 +969,18 @@ std::set<int32_t> NetVpnImpl::GetAppsUids(int32_t userId, const std::vector<std:
     return uids;
 }
 
-int32_t NetVpnImpl::GenerateUidRanges(int32_t userId, std::vector<int32_t> &beginUids, std::vector<int32_t> &endUids)
+int32_t NetVpnImpl::GenerateUidRanges(const VpnConfig &config, int32_t userId,
+    std::vector<int32_t> &beginUids, std::vector<int32_t> &endUids)
 {
     NETMGR_EXT_LOG_I("GenerateUidRanges userId:%{public}d.", userId);
     if (userId == AppExecFwk::Constants::INVALID_USERID) {
         userId = AppExecFwk::Constants::START_USERID;
     }
-    if (vpnConfig_->acceptedApplications_.size()) {
-        std::set<int32_t> uids = GetAppsUids(userId, vpnConfig_->acceptedApplications_);
+    if (!config.acceptedApplications_.empty()) {
+        std::set<int32_t> uids = GetAppsUids(userId, config.acceptedApplications_);
         GenerateUidRangesByAcceptedApps(uids, beginUids, endUids);
-    } else if (vpnConfig_->refusedApplications_.size()) {
-        std::set<int32_t> uids = GetAppsUids(userId, vpnConfig_->refusedApplications_);
+    } else if (!config.refusedApplications_.empty()) {
+        std::set<int32_t> uids = GetAppsUids(userId, config.refusedApplications_);
         GenerateUidRangesByRefusedApps(userId, uids, beginUids, endUids);
     } else {
         int32_t start = userId * AppExecFwk::Constants::BASE_USER_RANGE;
@@ -674,7 +992,25 @@ int32_t NetVpnImpl::GenerateUidRanges(int32_t userId, std::vector<int32_t> &begi
     return NETMANAGER_EXT_SUCCESS;
 }
 
-std::string NetVpnImpl::ConvertVpnIpv4Address(uint32_t addressIpv4)
+int32_t NetVpnImpl::BuildUidRanges(const VpnConfig &config, std::vector<int32_t> &beginUids,
+    std::vector<int32_t> &endUids)
+{
+    beginUids.clear();
+    endUids.clear();
+    if (userId_ != 0) {
+        GenerateUidRanges(config, userId_, beginUids, endUids);
+    }
+    for (auto userId : activeUserIds_) {
+        GenerateUidRanges(config, userId, beginUids, endUids);
+    }
+#ifdef ENABLE_VPN_FOR_USER0
+    GenerateUidRanges(config, 0, beginUids, endUids);
+    GenerateUidRanges(config, 1, beginUids, endUids);
+#endif
+    return NETMANAGER_EXT_SUCCESS;
+}
+
+std::string NetVpnImpl::ConvertVpnIpv4Address(uint32_t addressIpv4) const
 {
     std::ostringstream stream;
     stream << ((addressIpv4 >> BITS_24) & 0xFF) << IPADDR_DELIMITER << ((addressIpv4 >> BITS_16) & 0xFF)

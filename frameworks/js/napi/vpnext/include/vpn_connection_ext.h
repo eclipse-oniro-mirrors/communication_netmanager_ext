@@ -29,6 +29,7 @@ constexpr const char *UPDATE_VPN_AUTHORIZE = "updateVpnAuthorizedState";
 constexpr const char *VPN_CONNECTION_EXT = "VpnConnectionExt";
 constexpr const char *PREPARE = "prepare";
 constexpr const char *SET_UP_EXT = "create";
+constexpr const char *UPDATE_VPN_CONFIG_EXT = "updateVpnConfig";
 constexpr const char *PROTECT_EXT = "protect";
 constexpr const char *PROTECT_SYNC_EXT = "protectSync";
 constexpr const char *DESTROY_EXT = "destroy";
@@ -50,6 +51,7 @@ constexpr const char *OFF_AUTHORIZATION = "offAuthorizationResult";
 namespace VpnConnectionExt {
 napi_value Prepare(napi_env env, napi_callback_info info);
 napi_value SetUp(napi_env env, napi_callback_info info);
+napi_value UpdateVpnConfig(napi_env env, napi_callback_info info);
 napi_value Protect(napi_env env, napi_callback_info info);
 napi_value ProtectSync(napi_env env, napi_callback_info info);
 napi_value ProtectProcessNet(napi_env env, napi_callback_info info);

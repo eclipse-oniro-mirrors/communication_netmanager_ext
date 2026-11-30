@@ -30,6 +30,11 @@ public:
     bool IsInternalVpn() override;
     int32_t SetUp(bool isInternalChannel = false) override;
     int32_t Destroy() override;
+    bool IsConfigUpdateSupported() const override
+    {
+        return true;
+    }
+    int32_t UpdateVpnConfig(const sptr<VpnConfig> &config) override;
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

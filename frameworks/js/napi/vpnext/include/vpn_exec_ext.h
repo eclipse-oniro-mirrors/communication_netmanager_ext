@@ -23,6 +23,7 @@
 #include "protect_context_ext.h"
 #include "protect_process_net_context_ext.h"
 #include "setup_context_ext.h"
+#include "update_context_ext.h"
 #ifdef SUPPORT_SYSVPN
 #include "generate_vpnId_context_ext.h"
 #endif // SUPPORT_SYSVPN
@@ -35,6 +36,9 @@ napi_value PrepareCallback(PrepareContext *context);
 
 bool ExecSetUp(SetUpContext *context);
 napi_value SetUpCallback(SetUpContext *context);
+
+bool ExecUpdateVpnConfig(UpdateContext *context);
+napi_value UpdateVpnConfigCallback(UpdateContext *context);
 
 bool ExecProtect(ProtectContext *context);
 napi_value ProtectCallback(ProtectContext *context);

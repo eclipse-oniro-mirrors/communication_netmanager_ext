@@ -140,7 +140,8 @@ int32_t MultiVpnHelper::DelMultiVpnInfo(const sptr<MultiVpnInfo> &info)
     return NETMANAGER_EXT_SUCCESS;
 }
 
-int32_t MultiVpnHelper::CheckAndCompareMultiVpnLocalAddress(const std::string &localAddress)
+int32_t MultiVpnHelper::CheckAndCompareMultiVpnLocalAddress(const std::string &localAddress,
+    const sptr<MultiVpnInfo> &excludedInfo)
 {
     NETMGR_EXT_LOG_I("CheckAndCompareMultiVpnLocalAddress %{public}zu", multiVpnInfos_.size());
     if (localAddress.empty()) {
@@ -148,7 +149,7 @@ int32_t MultiVpnHelper::CheckAndCompareMultiVpnLocalAddress(const std::string &l
         return NETMANAGER_EXT_SUCCESS;
     }
     for (sptr<MultiVpnInfo> &info : multiVpnInfos_) {
-        if (info == nullptr) {
+        if (info == nullptr || info == excludedInfo) {
             continue;
         }
         NETMGR_EXT_LOG_D("old ip address:[%{public}s]",

@@ -41,6 +41,11 @@ public:
         return 0;
     }
 
+    int32_t UpdateVpnConfig(const VpnConfigRawData &, uint32_t) override
+    {
+        return 0;
+    }
+
     int32_t Protect(bool isVpnExtCall = false) override
     {
         return 0;

@@ -53,6 +53,14 @@ using namespace testing::ext;
 constexpr const char *NET_ACTIVATE_WORK_THREAD = "VPN_CALLBACK_WORK_THREAD";
 constexpr const char *VPNEXT_MODE_URI =
     "datashare:///com.ohos.settingsdata/entry/settingsdata/SETTINGSDATA?Proxy=true&key=vpnext_mode";
+std::string GetUser0VpnExtPermissionKey(const std::string &bundleName)
+{
+#ifdef SUPPORT_SYSVPN
+    return bundleName + "_0";
+#else
+    return bundleName;
+#endif
+}
 class VpnEventTestCallback : public VpnEventCallbackStub {
 public:
     int32_t OnVpnStateChanged(bool isConnected, const sptr<VpnState> &vpnState) override{ return 0; };
@@ -67,6 +75,37 @@ public:
         (const std::string &bundleName, const std::string &abilityName, const std::string &appName, int32_t uid),
         (override));
 };
+
+class UnsupportedUpdateVpn : public ExtendedVpnCtl {
+public:
+    using ExtendedVpnCtl::ExtendedVpnCtl;
+    bool IsConfigUpdateSupported() const override { return false; }
+};
+
+uint64_t SetManageVpnToken()
+{
+    const char *permissions[] = {"ohos.permission.MANAGE_VPN"};
+    NativeTokenInfoParams infoInstance = {
+        .dcapsNum = 0,
+        .permsNum = 1,
+        .aclsNum = 0,
+        .dcaps = nullptr,
+        .perms = permissions,
+        .acls = nullptr,
+        .aplStr = "system_basic",
+    };
+    infoInstance.processName = "vpn_manager_test";
+    uint64_t tokenIdBak = GetSelfTokenID();
+    SetSelfTokenID(GetAccessTokenId(&infoInstance));
+    OHOS::Security::AccessToken::AccessTokenKit::ReloadNativeTokenInfo();
+    return tokenIdBak;
+}
+
+void RestoreToken(uint64_t tokenId)
+{
+    SetSelfTokenID(tokenId);
+    OHOS::Security::AccessToken::AccessTokenKit::ReloadNativeTokenInfo();
+}
 } // namespace
 
 class NetworkVpnServiceTest : public testing::Test {
@@ -202,6 +241,62 @@ HWTEST_F(NetworkVpnServiceTest, SetUpVpn002, TestSize.Level1)
     ret = instance_->SetUpVpn(rawdata, false, false, tunFd);
     EXPECT_EQ(ret, NETMANAGER_EXT_ERR_PERMISSION_DENIED);
     system::SetParameter("persist.edm.vpn_disable", "false");
+}
+
+HWTEST_F(NetworkVpnServiceTest, UpdateVpnConfigValidatesTarget001, TestSize.Level1)
+{
+    uint64_t tokenIdBak = SetManageVpnToken();
+    sptr<VpnConfig> config = new VpnConfig();
+    VpnConfigRawData rawData;
+    EXPECT_TRUE(rawData.SerializeFromVpnConfig(*config));
+    EXPECT_EQ(instance_->UpdateVpnConfig(rawData, VPN_CONFIG_UPDATE_ALL << 1),
+        NETMANAGER_EXT_ERR_INVALID_PARAMETER);
+    instance_->vpnObj_ = nullptr;
+    EXPECT_EQ(instance_->UpdateVpnConfig(rawData, VPN_CONFIG_UPDATE_ALL), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
+
+    std::vector<int32_t> activeUserIds;
+    auto unsupported = std::make_shared<UnsupportedUpdateVpn>(config, "", 0, activeUserIds);
+    unsupported->isVpnConnecting_ = true;
+    instance_->vpnObj_ = unsupported;
+    EXPECT_EQ(instance_->UpdateVpnConfig(rawData, VPN_CONFIG_UPDATE_ALL), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
+
+    auto disconnected = std::make_shared<ExtendedVpnCtl>(config, "", 0, activeUserIds);
+    instance_->vpnObj_ = disconnected;
+    EXPECT_EQ(instance_->UpdateVpnConfig(rawData, VPN_CONFIG_UPDATE_ALL), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
+    instance_->vpnObj_ = nullptr;
+    RestoreToken(tokenIdBak);
+}
+
+HWTEST_F(NetworkVpnServiceTest, UpdateVpnConfigValidatesCreatorAndEdm001, TestSize.Level1)
+{
+    uint64_t tokenIdBak = SetManageVpnToken();
+    sptr<VpnConfig> config = new VpnConfig();
+    VpnConfigRawData rawData;
+    EXPECT_TRUE(rawData.SerializeFromVpnConfig(*config));
+    std::vector<int32_t> activeUserIds;
+    auto target = std::make_shared<ExtendedVpnCtl>(config, "", 0, activeUserIds);
+    instance_->vpnObj_ = target;
+    target->isVpnConnecting_ = true;
+    target->SetVpnExtCall(false);
+    target->SetCallingUid(IPCSkeleton::GetCallingUid());
+    target->SetCallingPid(IPCSkeleton::GetCallingPid());
+    EXPECT_EQ(instance_->UpdateVpnConfig(rawData, VPN_CONFIG_UPDATE_ALL), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
+    target->SetVpnExtCall(true);
+    target->SetCallingUid(IPCSkeleton::GetCallingUid() + 1);
+    target->SetCallingPid(IPCSkeleton::GetCallingPid());
+    EXPECT_EQ(instance_->UpdateVpnConfig(rawData, VPN_CONFIG_UPDATE_ALL), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
+    target->SetCallingUid(IPCSkeleton::GetCallingUid());
+    target->SetCallingPid(IPCSkeleton::GetCallingPid() + 1);
+    EXPECT_EQ(instance_->UpdateVpnConfig(rawData, VPN_CONFIG_UPDATE_ALL), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
+    target->SetCallingPid(IPCSkeleton::GetCallingPid());
+
+    system::SetParameter("persist.edm.vpn_disable", "true");
+    EXPECT_EQ(instance_->UpdateVpnConfig(rawData, VPN_CONFIG_UPDATE_ALL), NETMANAGER_EXT_ERR_PERMISSION_DENIED);
+    system::SetParameter("persist.edm.vpn_disable", "false");
+    EXPECT_EQ(instance_->UpdateVpnConfig(rawData, VPN_CONFIG_UPDATE_ALL), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
+
+    instance_->vpnObj_ = nullptr;
+    RestoreToken(tokenIdBak);
 }
 
 // Regression of the FDSAN abort in CloseHeldVpnFd: the generated stub writes the [out]
@@ -1224,8 +1319,8 @@ HWTEST_F(NetworkVpnServiceTest, OnAbilityDisconnectDone003, TestSize.Level1)
 HWTEST_F(NetworkVpnServiceTest, CheckVpnExtPermission001, TestSize.Level1)
 {
     auto vpnService = std::make_shared<NetworkVpnService>();
-    vpnService->vpnExtPermissionCache_.emplace("test_0", true);
-    auto ret = vpnService->CheckVpnExtPermission(1099, "test");
+    vpnService->vpnExtPermissionCache_.emplace(GetUser0VpnExtPermissionKey("test"), true);
+    auto ret = vpnService->CheckVpnExtPermission(0, "test");
     EXPECT_TRUE(ret);
 }
 
@@ -1390,24 +1485,26 @@ HWTEST_F(NetworkVpnServiceTest, EnterpriseVpnPermissionFlow001, TestSize.Level1)
 {
     auto vpnService = std::make_shared<NetworkVpnService>();
     std::string bundleName = "com.test.enterprise";
-    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, bundleName, "1");
-    bool hasPermission = vpnService->CheckVpnExtPermission(IPCSkeleton::GetCallingUid(), bundleName);
+    std::string key = GetUser0VpnExtPermissionKey(bundleName);
+    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, key, "1");
+    bool hasPermission = vpnService->CheckVpnExtPermission(0, bundleName);
     EXPECT_TRUE(hasPermission);
-    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, bundleName, "0");
+    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, key, "0");
     std::unique_lock<ffrt::shared_mutex> lock(vpnService->vpnExtPermissionCacheMutex_);
-    vpnService->vpnExtPermissionCache_.erase(bundleName);
+    vpnService->vpnExtPermissionCache_.erase(key);
 }
 
 HWTEST_F(NetworkVpnServiceTest, EnterpriseVpnPermissionFlow002, TestSize.Level1)
 {
     auto vpnService = std::make_shared<NetworkVpnService>();
     std::string bundleName = "com.test.enterprise";
-    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, bundleName, "0");
+    std::string key = GetUser0VpnExtPermissionKey(bundleName);
+    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, key, "0");
     {
         std::unique_lock<ffrt::shared_mutex> lock(vpnService->vpnExtPermissionCacheMutex_);
-        vpnService->vpnExtPermissionCache_.erase(bundleName);
+        vpnService->vpnExtPermissionCache_.erase(key);
     }
-    bool hasPermission = vpnService->CheckVpnExtPermission(IPCSkeleton::GetCallingUid(), bundleName);
+    bool hasPermission = vpnService->CheckVpnExtPermission(0, bundleName);
     EXPECT_FALSE(hasPermission);
 }
 
@@ -1415,19 +1512,20 @@ HWTEST_F(NetworkVpnServiceTest, EnterpriseVpnPermissionFlow003, TestSize.Level1)
 {
     auto vpnService = std::make_shared<NetworkVpnService>();
     std::string bundleName = "com.test.enterprise";
-    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, bundleName, "1");
-    bool hasPermission = vpnService->CheckVpnExtPermission(IPCSkeleton::GetCallingUid(), bundleName);
+    std::string key = GetUser0VpnExtPermissionKey(bundleName);
+    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, key, "1");
+    bool hasPermission = vpnService->CheckVpnExtPermission(0, bundleName);
     EXPECT_TRUE(hasPermission);
-    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, bundleName, "0");
+    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, key, "0");
     {
         std::unique_lock<ffrt::shared_mutex> lock(vpnService->vpnExtPermissionCacheMutex_);
-        vpnService->vpnExtPermissionCache_.erase(bundleName);
+        vpnService->vpnExtPermissionCache_.erase(key);
     }
-    bool hasPermissionAfterClear = vpnService->CheckVpnExtPermission(IPCSkeleton::GetCallingUid(), bundleName);
+    bool hasPermissionAfterClear = vpnService->CheckVpnExtPermission(0, bundleName);
     EXPECT_FALSE(hasPermissionAfterClear);
     {
         std::unique_lock<ffrt::shared_mutex> lock2(vpnService->vpnExtPermissionCacheMutex_);
-        vpnService->vpnExtPermissionCache_.erase(bundleName);
+        vpnService->vpnExtPermissionCache_.erase(key);
     }
 }
 
@@ -1438,12 +1536,13 @@ HWTEST_F(NetworkVpnServiceTest, EnterpriseVpnPermissionFlow004, TestSize.Level1)
     int32_t ret = vpnService->UpdateVpnPermission("invalid");
     EXPECT_EQ(ret, NETMANAGER_EXT_ERR_PARAMETER_ERROR);
     std::string bundleName = "com.test.enterprise";
-    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, bundleName, "0");
+    std::string key = GetUser0VpnExtPermissionKey(bundleName);
+    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, key, "0");
     {
         std::unique_lock<ffrt::shared_mutex> lock(vpnService->vpnExtPermissionCacheMutex_);
-        vpnService->vpnExtPermissionCache_.erase(bundleName);
+        vpnService->vpnExtPermissionCache_.erase(key);
     }
-    bool hasPermission = vpnService->CheckVpnExtPermission(IPCSkeleton::GetCallingUid(), bundleName);
+    bool hasPermission = vpnService->CheckVpnExtPermission(0, bundleName);
     EXPECT_FALSE(hasPermission);
 }
 
@@ -1451,8 +1550,9 @@ HWTEST_F(NetworkVpnServiceTest, EnterpriseVpnPermissionFlow005, TestSize.Level1)
 {
     auto vpnService = std::make_shared<NetworkVpnService>();
     std::string bundleName = "com.test.enterprise";
-    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, bundleName, "1");
-    bool hasPermission = vpnService->CheckVpnExtPermission(IPCSkeleton::GetCallingUid(), bundleName);
+    std::string key = GetUser0VpnExtPermissionKey(bundleName);
+    NetDataShareHelperUtilsIface::Update(VPNEXT_MODE_URI, key, "1");
+    bool hasPermission = vpnService->CheckVpnExtPermission(0, bundleName);
     EXPECT_TRUE(hasPermission);
     int32_t ret = vpnService->UpdateVpnPermission("0");
     EXPECT_TRUE(ret == NETMANAGER_EXT_SUCCESS || ret == NETMANAGER_EXT_ERR_INTERNAL);
@@ -1461,7 +1561,7 @@ HWTEST_F(NetworkVpnServiceTest, EnterpriseVpnPermissionFlow005, TestSize.Level1)
         EXPECT_FALSE(hasPermissionAfter);
     }
     std::unique_lock<ffrt::shared_mutex> lock(vpnService->vpnExtPermissionCacheMutex_);
-    vpnService->vpnExtPermissionCache_.erase(bundleName);
+    vpnService->vpnExtPermissionCache_.erase(key);
 }
 #endif
 
