@@ -44,6 +44,8 @@
 #include "ethernet_service.h"
 #include "ethernet_service_proxy.h"
 #include "mock_i_ethernet_service.h"
+#include "netsys_controller.h"
+#include "netsys_controller_service_impl.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -110,6 +112,58 @@ public:
         return NETMANAGER_EXT_SUCCESS;
     }
 };
+
+void MarkInterfaceAdminDown(const std::string &iface, bool adminDown)
+{
+    auto &netsysService = NetsysController::GetInstance().netsysService_;
+    if (netsysService == nullptr) {
+        return;
+    }
+    auto *netsysImpl = static_cast<NetsysControllerServiceImpl *>(netsysService.GetRefPtr());
+    std::lock_guard<ffrt::mutex> mapLock(netsysImpl->adminMutex_);
+    if (adminDown) {
+        netsysImpl->adminDownMap_.insert(iface);
+    } else {
+        netsysImpl->adminDownMap_.erase(iface);
+    }
+}
+
+// RAII guard: 用例结束时自动清除 adminDown 标记，避免 ASSERT 中途失败导致状态残留污染后续用例
+class AdminDownScopeGuard {
+public:
+    explicit AdminDownScopeGuard(const std::string &iface) : iface_(iface)
+    {
+        MarkInterfaceAdminDown(iface_, true);
+    }
+    ~AdminDownScopeGuard()
+    {
+        MarkInterfaceAdminDown(iface_, false);
+    }
+    AdminDownScopeGuard(const AdminDownScopeGuard &) = delete;
+    AdminDownScopeGuard &operator=(const AdminDownScopeGuard &) = delete;
+
+private:
+    std::string iface_;
+};
+
+// RAII guard: 按构造/析构配对增删 mockApi_ 标记，替代手工 insert/erase
+class MockApiScopeGuard {
+public:
+    MockApiScopeGuard(NetsysControllerServiceImpl &impl, const char *api) : impl_(impl), api_(api)
+    {
+        impl_.mockNetsysClient_.mockApi_.insert(api_);
+    }
+    ~MockApiScopeGuard()
+    {
+        impl_.mockNetsysClient_.mockApi_.erase(api_);
+    }
+    MockApiScopeGuard(const MockApiScopeGuard &) = delete;
+    MockApiScopeGuard &operator=(const MockApiScopeGuard &) = delete;
+
+private:
+    NetsysControllerServiceImpl &impl_;
+    std::string api_;
+};
 } // namespace
 
 class EthernetManagerTest : public testing::Test {
@@ -128,7 +182,20 @@ void EthernetManagerTest::TearDownTestCase() {}
 
 void EthernetManagerTest::SetUp() {}
 
-void EthernetManagerTest::TearDown() {}
+void EthernetManagerTest::TearDown()
+{
+    // 兜底恢复单例共享状态，避免任意用例中途失败污染同套件后续用例
+    auto &netsysService = NetsysController::GetInstance().netsysService_;
+    if (netsysService == nullptr) {
+        return;
+    }
+    auto *netsysImpl = static_cast<NetsysControllerServiceImpl *>(netsysService.GetRefPtr());
+    {
+        std::lock_guard<ffrt::mutex> mapLock(netsysImpl->adminMutex_);
+        netsysImpl->adminDownMap_.clear();
+    }
+    netsysImpl->mockNetsysClient_.mockApi_.clear();
+}
 
 sptr<InterfaceConfiguration> EthernetManagerTest::GetIfaceConfig()
 {
@@ -2198,6 +2265,75 @@ HWTEST_F(EthernetManagerTest, CanModifyCheckTest004, TestSize.Level1)
     OHOS::system::SetParameter(SYS_PARAM_PERSIST_EDM_SET_ETHERNET_IP_DISABLE, "false");
 }
 #endif // NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE
+
+HWTEST_F(EthernetManagerTest, OnInterfaceAddedAdminDownTest001, TestSize.Level1)
+{
+    auto &netsysService = NetsysController::GetInstance().netsysService_;
+    ASSERT_NE(netsysService, nullptr);
+    auto *netsysImpl = static_cast<NetsysControllerServiceImpl *>(netsysService.GetRefPtr());
+    AdminDownScopeGuard adminGuard(DEV_NAME);
+    MockApiScopeGuard apiGuard(*netsysImpl, MOCK_GETINTERFACECONFIG_API);
+
+    std::shared_ptr<EthernetManagement> ethernetManagement = std::make_shared<EthernetManagement>();
+    EthernetManagement::DevInterfaceStateCallback devCallback(ethernetManagement);
+    EXPECT_EQ(devCallback.OnInterfaceAdded(DEV_NAME), NETMANAGER_EXT_SUCCESS);
+    {
+        std::lock_guard<ffrt::mutex> mapLock(netsysImpl->adminMutex_);
+        EXPECT_NE(netsysImpl->adminDownMap_.find(DEV_NAME), netsysImpl->adminDownMap_.end());
+    }
+}
+
+HWTEST_F(EthernetManagerTest, StartSetDevUpThdAdminDownTest001, TestSize.Level1)
+{
+    const std::string ghostDev = "ghost0";
+    auto &netsysService = NetsysController::GetInstance().netsysService_;
+    ASSERT_NE(netsysService, nullptr);
+    auto *netsysImpl = static_cast<NetsysControllerServiceImpl *>(netsysService.GetRefPtr());
+    AdminDownScopeGuard adminGuard(ghostDev);
+    MockApiScopeGuard getCfgGuard(*netsysImpl, MOCK_GETINTERFACECONFIG_API);
+    MockApiScopeGuard setUpGuard(*netsysImpl, MOCK_SETINTERFACEUP_API);
+
+    std::shared_ptr<EthernetManagement> ethernetManagement = std::make_shared<EthernetManagement>();
+    auto ghostState = sptr<DevInterfaceState>::MakeSptr();
+    ghostState->SetDevName(ghostDev);
+    ethernetManagement->devs_[ghostDev] = ghostState;
+
+    ethernetManagement->StartSetDevUpThd();
+
+    {
+        std::lock_guard<ffrt::mutex> mapLock(netsysImpl->adminMutex_);
+        EXPECT_NE(netsysImpl->adminDownMap_.find(ghostDev), netsysImpl->adminDownMap_.end());
+    }
+}
+
+HWTEST_F(EthernetManagerTest, OnInterfaceAddedSetIfaceUpOkTest001, TestSize.Level1)
+{
+    auto &netsysService = NetsysController::GetInstance().netsysService_;
+    ASSERT_NE(netsysService, nullptr);
+    auto *netsysImpl = static_cast<NetsysControllerServiceImpl *>(netsysService.GetRefPtr());
+    MockApiScopeGuard apiGuard(*netsysImpl, MOCK_SETINTERFACEUP_API);
+
+    std::shared_ptr<EthernetManagement> ethernetManagement = std::make_shared<EthernetManagement>();
+    EthernetManagement::DevInterfaceStateCallback devCallback(ethernetManagement);
+    EXPECT_EQ(devCallback.OnInterfaceAdded("eth0"), NETMANAGER_EXT_SUCCESS);
+}
+
+HWTEST_F(EthernetManagerTest, StartSetDevUpThdSetIfaceUpOkTest001, TestSize.Level1)
+{
+    const std::string ghostDev = "ghost_eth_ok";
+    auto &netsysService = NetsysController::GetInstance().netsysService_;
+    ASSERT_NE(netsysService, nullptr);
+    auto *netsysImpl = static_cast<NetsysControllerServiceImpl *>(netsysService.GetRefPtr());
+    MockApiScopeGuard apiGuard(*netsysImpl, MOCK_SETINTERFACEUP_API);
+
+    std::shared_ptr<EthernetManagement> ethernetManagement = std::make_shared<EthernetManagement>();
+    auto ghostState = sptr<DevInterfaceState>::MakeSptr();
+    ghostState->SetDevName(ghostDev);
+    ethernetManagement->devs_[ghostDev] = ghostState;
+
+    ethernetManagement->StartSetDevUpThd();
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceUp(ghostDev), ERR_NONE);
+}
 
 } // namespace NetManagerStandard
 } // namespace OHOS
