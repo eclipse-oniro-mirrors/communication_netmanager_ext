@@ -408,6 +408,7 @@ private:
     int32_t InitMultiVpnInfo(const std::string &vpnId, int32_t vpnType,
         std::string &vpnBundleName, int32_t userId, std::shared_ptr<NetVpnImpl> &vpnObj);
     void TryParseSysRemoteAddr(sptr<VpnDataBean> &config);
+    void RefreshSysVpnRemoteAddr(const sptr<SysVpnConfig> &config, bool isVpnExtCall);
     void RemoteAddrParseToConfigAddr(const sptr<SysVpnConfig> &config);
     bool CheckVpnHasLocalAddr(const std::shared_ptr<NetVpnImpl> &vpnObj);
     bool CheckMultiVpnAddrMatched(const std::shared_ptr<NetVpnImpl> &vpnObj, const std::string &addr);

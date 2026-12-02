@@ -38,6 +38,7 @@ public:
     static VpnDatabaseHelper &GetInstance();
     int32_t InsertOrUpdateData(const sptr<VpnDataBean> &vpnBean);
     int32_t QueryVpnData(sptr<VpnDataBean> &vpnBean, const std::string &vpnUuid);
+    int32_t UpdateVpnAddress(const std::string &vpnUuid, const std::string &address);
     int32_t QueryAllData(std::vector<sptr<SysVpnConfig>> &infos, const int32_t userId);
     int32_t DeleteVpnData(const std::string &vpnUuid);
     bool IsVpnInfoExists(const std::string &vpnId);
