@@ -87,6 +87,8 @@ private:
                            INetAddr &targetNetAddr);
     uint8_t GetIpType(const std::string& ipAddr);
     void CreateDefaultRoute(const std::vector<INetAddr> &gatewayList, bool hasIpv4Addr, bool hasIpv6Addr);
+    void GetExistingDefaultRoute(bool &hasIpv4DefaultRoute, bool &hasIpv6DefaultRoute);
+    void FillDnsList();
 
 private:
     ConnLinkState connLinkState_ = UNREGISTERED;

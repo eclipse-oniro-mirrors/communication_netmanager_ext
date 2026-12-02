@@ -29,6 +29,16 @@ namespace NetManagerStandard {
 namespace {
 constexpr const char *DEFAULT_IPV4_ADDR = "0.0.0.0";
 constexpr const char *DEFAULT_IPV6_ADDR = "::";
+
+bool IsUsableGateway(const INetAddr &gateway)
+{
+    /* "0.0.0.0", "::" and an empty string mean "no next hop". They are produced by the local subnet
+     * route and by the IPv6 routes without next hop, and using one of them as the next hop of a
+     * default route results in an on-link route which can not forward the outbound traffic.
+     */
+    return !gateway.address_.empty() && gateway.address_ != DEFAULT_IPV4_ADDR &&
+           gateway.address_ != DEFAULT_IPV6_ADDR;
+}
 } // namespace
 
 DevInterfaceState::DevInterfaceState()
@@ -275,22 +285,29 @@ void DevInterfaceState::UpdateLinkInfo()
         hasIpv6Addr = (family == AF_INET6 && isValidAddr) ? true : hasIpv6Addr;
     }
 
-    if (ifCfg_->ipStatic_.routeList_.empty()) {
-        CreateDefaultRoute(ifCfg_->ipStatic_.gatewayList_, hasIpv4Addr, hasIpv6Addr);
-    } else {
-        for (const auto &netAddr : ifCfg_->ipStatic_.routeList_) {
-            Route route;
-            route.iface_ = devName_;
-            route.destination_ = netAddr;
-            route.destination_.type_ = GetIpType(netAddr.address_);
-            route.destination_.family_ = route.destination_.type_;
-            GetTargetNetAddrWithSameFamily(netAddr.address_, ifCfg_->ipStatic_.gatewayList_, route.gateway_);
-            linkInfo_->routeList_.push_back(route);
-        }
+    for (const auto &netAddr : ifCfg_->ipStatic_.routeList_) {
+        Route route;
+        route.iface_ = devName_;
+        route.destination_ = netAddr;
+        route.destination_.type_ = GetIpType(netAddr.address_);
+        route.destination_.family_ = route.destination_.type_;
+        GetTargetNetAddrWithSameFamily(netAddr.address_, ifCfg_->ipStatic_.gatewayList_, route.gateway_);
+        linkInfo_->routeList_.push_back(route);
     }
+    bool hasIpv4DefaultRoute = false;
+    bool hasIpv6DefaultRoute = false;
+    GetExistingDefaultRoute(hasIpv4DefaultRoute, hasIpv6DefaultRoute);
+    CreateDefaultRoute(ifCfg_->ipStatic_.gatewayList_, hasIpv4Addr && !hasIpv4DefaultRoute,
+                       hasIpv6Addr && !hasIpv6DefaultRoute);
 
     CreateLocalRoute(devName_, ifCfg_->ipStatic_.ipAddrList_, ifCfg_->ipStatic_.netMaskList_);
 
+    FillDnsList();
+    linkInfo_->httpProxy_ = ifCfg_->httpProxy_;
+}
+
+void DevInterfaceState::FillDnsList()
+{
     for (auto dnsServer : ifCfg_->ipStatic_.dnsServers_) {
         if (dnsServer.address_.empty()) {
             continue;
@@ -298,7 +315,6 @@ void DevInterfaceState::UpdateLinkInfo()
         dnsServer.family_ = GetIpType(dnsServer.address_);
         linkInfo_->dnsList_.push_back(dnsServer);
     }
-    linkInfo_->httpProxy_ = ifCfg_->httpProxy_;
 }
 
 void DevInterfaceState::UpdateLanLinkInfo()
@@ -543,6 +559,25 @@ uint8_t DevInterfaceState::GetIpType(const std::string& ipAddr)
     }
 }
 
+void DevInterfaceState::GetExistingDefaultRoute(bool &hasIpv4DefaultRoute, bool &hasIpv6DefaultRoute)
+{
+    hasIpv4DefaultRoute = false;
+    hasIpv6DefaultRoute = false;
+    for (const auto &netAddr : ifCfg_->ipStatic_.routeList_) {
+        if (netAddr.prefixlen_ != 0) {
+            continue;
+        }
+        INetAddr gateway;
+        GetTargetNetAddrWithSameFamily(netAddr.address_, ifCfg_->ipStatic_.gatewayList_, gateway);
+        if (!IsUsableGateway(gateway)) {
+            continue;
+        }
+        uint8_t ipType = GetIpType(netAddr.address_);
+        hasIpv4DefaultRoute = (ipType == INetAddr::IpType::IPV4) ? true : hasIpv4DefaultRoute;
+        hasIpv6DefaultRoute = (ipType == INetAddr::IpType::IPV6) ? true : hasIpv6DefaultRoute;
+    }
+}
+
 void DevInterfaceState::CreateDefaultRoute(
     const std::vector<INetAddr> &gatewayList, bool hasIpv4Addr, bool hasIpv6Addr)
 {
@@ -550,6 +585,10 @@ void DevInterfaceState::CreateDefaultRoute(
         return;
     }
     for (const auto &gateway : gatewayList) {
+        if (!IsUsableGateway(gateway)) {
+            NETMGR_EXT_LOG_W("skip invalid gateway: %{public}s", gateway.address_.c_str());
+            continue;
+        }
         Route route;
         auto ipType = GetIpType(gateway.address_);
         if (ipType == INetAddr::IpType::IPV4 && hasIpv4Addr) {

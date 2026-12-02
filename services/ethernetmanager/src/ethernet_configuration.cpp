@@ -78,6 +78,47 @@ constexpr const char *ADDR_SEPARATOR = ",";
 constexpr const char *EXCLUSIONS_DELIMITER = ",";
 const std::regex IFACE_MATCH_PATTERM(IFACE_MATCH);
 constexpr const char *CONFIG_FILE_NAME = "etc/communication/netmanager_ext/ethernet_interfaces.json";
+
+bool HasUsableNextHop(const INetAddr &nextHop)
+{
+    /* "0.0.0.0", "::" and an empty string mean "no next hop". They are used by the local subnet route
+     * and by the routes without next hop, and such an entry is derived state rather than a user
+     * configuration, so it must not be reported back as a route or as the gateway of the interface.
+     */
+    return !nextHop.address_.empty() && nextHop.address_ != DEFAULT_IPV4_ADDR &&
+           nextHop.address_ != DEFAULT_IPV6_ADDR;
+}
+
+void FillStaticRouteAndGateway(const sptr<InterfaceConfiguration> &devCfg, const NetLinkInfo &devLinkInfo,
+                               const std::vector<INetAddr> &derivedGateways,
+                               const sptr<InterfaceConfiguration> &cfg)
+{
+    bool isStaticMode = (devCfg->mode_ == STATIC);
+    for (const auto &route : devLinkInfo.routeList_) {
+        if (isStaticMode && !HasUsableNextHop(route.gateway_)) {
+            continue;
+        }
+        cfg->ipStatic_.routeList_.push_back(route.destination_);
+    }
+    /* The gateway is derived from the routes of the link info. When none of the routes carries a usable
+     * next hop (for example a configuration damaged by the former route truncation) the stored gateway
+     * of this configuration is still the value the user entered, report it instead of nothing.
+     */
+    std::vector<INetAddr> gatewayList;
+    for (const auto &gateway : derivedGateways) {
+        if (HasUsableNextHop(gateway)) {
+            gatewayList.push_back(gateway);
+        }
+    }
+    if (isStaticMode && gatewayList.empty()) {
+        for (const auto &gateway : devCfg->ipStatic_.gatewayList_) {
+            if (HasUsableNextHop(gateway)) {
+                gatewayList.push_back(gateway);
+            }
+        }
+    }
+    cfg->ipStatic_.gatewayList_ = gatewayList;
+}
 } // namespace
 
 static void ParseNetCaps(const cJSON* const item, std::set<NetCap>& caps)
@@ -384,6 +425,12 @@ std::vector<INetAddr> EthernetConfiguration::GetGatewayFromRouteList(const std::
 {
     std::unordered_map<std::string, INetAddr> temp;
     for (const auto &route : routeList) {
+        /* An empty string is not a gateway: it is used as next hop by the IPv6 local route and by the
+         * IPv6 routes without next hop, and it must not be reported as the gateway of the interface.
+         */
+        if (route.gateway_.address_.empty()) {
+            continue;
+        }
         temp.emplace(route.gateway_.address_, route.gateway_);
     }
     auto temp2 = temp;
@@ -419,10 +466,7 @@ sptr<InterfaceConfiguration> EthernetConfiguration::MakeInterfaceConfiguration(
                 : ipAddr.netMask_;
         cfg->ipStatic_.netMaskList_.push_back(netMask);
     }
-    for (const auto &route : devLinkInfo.routeList_) {
-        cfg->ipStatic_.routeList_.push_back(route.destination_);
-    }
-    cfg->ipStatic_.gatewayList_ = GetGatewayFromRouteList(devLinkInfo.routeList_);
+    FillStaticRouteAndGateway(devCfg, devLinkInfo, GetGatewayFromRouteList(devLinkInfo.routeList_), cfg);
 
     cfg->ipStatic_.domain_ = devLinkInfo.domain_;
     for (const auto &addr : devLinkInfo.dnsList_) {

@@ -23,7 +23,11 @@ namespace OHOS {
 namespace NetManagerStandard {
 namespace {
 constexpr uint32_t MAX_DNS_SIZE = 10;
-constexpr uint32_t MAX_ADDR_SIZE = 2;
+/* One interface may carry more than one address per family (IPv4, IPv6 link local, IPv6 global) and a
+ * static configuration may carry several routes. A limit of 2 silently dropped the remaining entries
+ * during IPC, so an IPv4 route/gateway could be lost when IPv6 entries were marshalled first.
+ */
+constexpr uint32_t MAX_ADDR_SIZE = 8;
 
 constexpr const char *SEPARATOR = ",";
 } // namespace
@@ -108,6 +112,9 @@ void StaticConfiguration::ExtractNetAddrBySeparator(const std::string &input, st
 {
     std::vector<INetAddr>().swap(netAddrList);
     for (const auto &netAddr : CommonUtils::Split(input, SEPARATOR)) {
+        if (netAddr.empty()) {
+            continue;
+        }
         INetAddr addr;
         addr.address_ = netAddr;
         addr.family_ = GetIpTypeByAddr(netAddr);
