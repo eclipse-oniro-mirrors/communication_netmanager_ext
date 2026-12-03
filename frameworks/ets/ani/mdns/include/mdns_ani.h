@@ -91,7 +91,7 @@ MDnsServiceInfoAni ResolveService(const MDnsServiceInfoAni &serviceInfo, int32_t
 rust::String GetErrorCodeAndMessage(int32_t &errorCode);
 
 bool IsStageContext(AniEnv *env, AniObject *obj);
-std::shared_ptr<AbilityRuntime::Context> GetStageModeContext(AniEnv **env, AniObject *obj);
+std::shared_ptr<AbilityRuntime::Context> GetStageModeContext(AniEnv *env, AniObject *obj);
 rust::String GetBundleName(std::shared_ptr<AbilityRuntime::Context> context);
 
 int64_t CreateDiscoveryServiceAni(const rust::String &serviceType);
