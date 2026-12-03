@@ -443,8 +443,8 @@ HWTEST_F(DevInterfaceStateTest, CreateDefaultRouteTest002, TestSize.Level0)
     devInterfaceState.SetlinkInfo(linkInfo);
     std::vector<NetManagerStandard::INetAddr> gatewayList;
     NetManagerStandard::INetAddr router1, router2;
-    router1.address_ = "0.0.0.0";
-    router2.address_ = "::";
+    router1.address_ = "192.168.1.1";
+    router2.address_ = "fe80::1";
     gatewayList.push_back(router1);
     gatewayList.push_back(router2);
     devInterfaceState.CreateDefaultRoute(gatewayList, true, true);
@@ -461,6 +461,60 @@ HWTEST_F(DevInterfaceStateTest, CreateDefaultRouteTest002, TestSize.Level0)
     linkInfo->routeList_.clear();
     devInterfaceState.CreateDefaultRoute(gatewayList, false, false);
     EXPECT_TRUE(linkInfo->routeList_.empty());
+}
+
+HWTEST_F(DevInterfaceStateTest, CreateDefaultRouteTest004, TestSize.Level0)
+{
+    DevInterfaceState devInterfaceState;
+    sptr<NetLinkInfo> linkInfo = new NetLinkInfo();
+    devInterfaceState.SetlinkInfo(linkInfo);
+    std::vector<NetManagerStandard::INetAddr> gatewayList;
+    NetManagerStandard::INetAddr router1, router2, router3;
+    router1.address_ = "0.0.0.0";
+    router2.address_ = "::";
+    router3.address_ = "";
+    gatewayList.push_back(router1);
+    gatewayList.push_back(router2);
+    gatewayList.push_back(router3);
+    devInterfaceState.CreateDefaultRoute(gatewayList, true, true);
+    EXPECT_TRUE(linkInfo->routeList_.empty());
+}
+ 
+HWTEST_F(DevInterfaceStateTest, UpdateLinkInfoStaticDefaultRouteTest001, TestSize.Level0)
+{
+    DevInterfaceState devInterfaceState;
+    devInterfaceState.SetDevName(DEVICE_NAME);
+    sptr<InterfaceConfiguration> ifCfg = new (std::nothrow) InterfaceConfiguration();
+    ASSERT_NE(ifCfg, nullptr);
+    ifCfg->mode_ = STATIC;
+    NetManagerStandard::INetAddr ipAddr;
+    ipAddr.address_ = "10.2.221.224";
+    ipAddr.family_ = AF_INET;
+    ipAddr.prefixlen_ = 24;
+    ifCfg->ipStatic_.ipAddrList_.push_back(ipAddr);
+    NetManagerStandard::INetAddr netMask;
+    netMask.address_ = "255.255.255.0";
+    ifCfg->ipStatic_.netMaskList_.push_back(netMask);
+    /* The route list only contains a route of the other address family, it must not swallow the IPv4
+     * gateway: the default route of the interface has to be built from the gateway list.
+     */
+    NetManagerStandard::INetAddr ipv6Route;
+    ipv6Route.address_ = "2001:250:209:2102::";
+    ifCfg->ipStatic_.routeList_.push_back(ipv6Route);
+    NetManagerStandard::INetAddr gateway;
+    gateway.address_ = "10.2.221.1";
+    ifCfg->ipStatic_.gatewayList_.push_back(gateway);
+    devInterfaceState.SetIfcfg(ifCfg);
+    devInterfaceState.UpdateLinkInfo();
+    ASSERT_NE(devInterfaceState.linkInfo_, nullptr);
+    bool foundDefaultRoute = false;
+    for (const auto &route : devInterfaceState.linkInfo_->routeList_) {
+        if (route.destination_.address_ == "0.0.0.0" && route.destination_.prefixlen_ == 0 &&
+            route.gateway_.address_ == "10.2.221.1") {
+            foundDefaultRoute = true;
+        }
+    }
+    EXPECT_TRUE(foundDefaultRoute);
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

@@ -407,6 +407,95 @@ HWTEST_F(EthernetConfigurationTest, GetGatewayFromRouteListTest001, TestSize.Lev
     EXPECT_TRUE(!result.empty());
 }
 
+HWTEST_F(EthernetConfigurationTest, GetGatewayFromRouteListTest002, TestSize.Level1)
+{
+    EthernetConfiguration ethernetConfiguration;
+    std::list<Route> routeList;
+    Route route;
+    INetAddr addr;
+    addr.address_ = "";
+    route.gateway_ = addr;
+    routeList.push_back(route);
+    auto result = ethernetConfiguration.GetGatewayFromRouteList(routeList);
+    EXPECT_TRUE(result.empty());
+}
+
+HWTEST_F(EthernetConfigurationTest, MakeInterfaceConfigurationTest002, TestSize.Level1)
+{
+    EthernetConfiguration ethernetConfiguration;
+    sptr<InterfaceConfiguration> devCfg = new (std::nothrow) InterfaceConfiguration();
+    ASSERT_NE(devCfg, nullptr);
+    devCfg->mode_ = STATIC;
+    NetLinkInfo devLinkInfo;
+    Route localRoute;
+    localRoute.destination_.address_ = "10.2.221.0";
+    localRoute.destination_.prefixlen_ = 24;
+    localRoute.gateway_.address_ = "0.0.0.0";
+    devLinkInfo.routeList_.push_back(localRoute);
+    Route ipv6Route;
+    ipv6Route.destination_.address_ = "2001:250:209:2102::";
+    ipv6Route.gateway_.address_ = "";
+    devLinkInfo.routeList_.push_back(ipv6Route);
+    Route defaultRoute;
+    defaultRoute.destination_.address_ = "0.0.0.0";
+    defaultRoute.destination_.prefixlen_ = 0;
+    defaultRoute.gateway_.address_ = "10.2.221.1";
+    devLinkInfo.routeList_.push_back(defaultRoute);
+    auto result = ethernetConfiguration.MakeInterfaceConfiguration(devCfg, devLinkInfo);
+    ASSERT_NE(result, nullptr);
+    ASSERT_EQ(result->ipStatic_.routeList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(result->ipStatic_.routeList_.front().address_, "0.0.0.0");
+    ASSERT_EQ(result->ipStatic_.gatewayList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(result->ipStatic_.gatewayList_.front().address_, "10.2.221.1");
+}
+
+HWTEST_F(EthernetConfigurationTest, MakeInterfaceConfigurationTest003, TestSize.Level1)
+{
+    EthernetConfiguration ethernetConfiguration;
+    sptr<InterfaceConfiguration> devCfg = new (std::nothrow) InterfaceConfiguration();
+    ASSERT_NE(devCfg, nullptr);
+    devCfg->mode_ = STATIC;
+    INetAddr storedGateway;
+    storedGateway.address_ = "10.2.221.1";
+    devCfg->ipStatic_.gatewayList_.push_back(storedGateway);
+    NetLinkInfo devLinkInfo;
+    Route ipv6Route;
+    ipv6Route.destination_.address_ = "2001:250:209:2102::";
+    ipv6Route.gateway_.address_ = "";
+    devLinkInfo.routeList_.push_back(ipv6Route);
+    auto result = ethernetConfiguration.MakeInterfaceConfiguration(devCfg, devLinkInfo);
+    ASSERT_NE(result, nullptr);
+    EXPECT_TRUE(result->ipStatic_.routeList_.empty());
+    ASSERT_EQ(result->ipStatic_.gatewayList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(result->ipStatic_.gatewayList_.front().address_, "10.2.221.1");
+}
+
+HWTEST_F(EthernetConfigurationTest, MakeInterfaceConfigurationTest004, TestSize.Level1)
+{
+    EthernetConfiguration ethernetConfiguration;
+    sptr<InterfaceConfiguration> devCfg = new (std::nothrow) InterfaceConfiguration();
+    ASSERT_NE(devCfg, nullptr);
+    devCfg->mode_ = STATIC;
+    INetAddr storedGateway;
+    storedGateway.address_ = "10.2.221.1";
+    devCfg->ipStatic_.gatewayList_.push_back(storedGateway);
+    /* A configuration damaged by the former route truncation: the only route of the link info is the
+     * local subnet route whose next hop is 0.0.0.0, so no default route exists and no usable gateway
+     * can be derived from the route list. The stored gateway has to be reported instead.
+     */
+    NetLinkInfo devLinkInfo;
+    Route localRoute;
+    localRoute.destination_.address_ = "10.2.221.0";
+    localRoute.destination_.prefixlen_ = 24;
+    localRoute.gateway_.address_ = "0.0.0.0";
+    devLinkInfo.routeList_.push_back(localRoute);
+    auto result = ethernetConfiguration.MakeInterfaceConfiguration(devCfg, devLinkInfo);
+    ASSERT_NE(result, nullptr);
+    EXPECT_TRUE(result->ipStatic_.routeList_.empty());
+    ASSERT_EQ(result->ipStatic_.gatewayList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(result->ipStatic_.gatewayList_.front().address_, "10.2.221.1");
+}
+
 HWTEST_F(EthernetConfigurationTest, MakeInterfaceConfigurationTest001, TestSize.Level1)
 {
     EthernetConfiguration ethernetConfiguration;
