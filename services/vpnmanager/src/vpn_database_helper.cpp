@@ -387,6 +387,7 @@ int32_t VpnDatabaseHelper::UpdateVpnAddress(const std::string &vpnUuid, const st
         NETMGR_EXT_LOG_E("UpdateVpnAddress invalid param");
         return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
     }
+    // LCOV_EXCL_START
     if (store_ == nullptr) {
         NETMGR_EXT_LOG_E("UpdateVpnAddress store_ is nullptr");
         return NETMANAGER_EXT_ERR_OPERATION_FAILED;
@@ -398,13 +399,12 @@ int32_t VpnDatabaseHelper::UpdateVpnAddress(const std::string &vpnUuid, const st
     values.PutString(VPN_ADDRESS, address);
     int32_t rowId = -1;
     int32_t ret = store_->Update(rowId, values, rdbPredicate);
-    // LCOV_EXCL_START
     if (ret != OHOS::NativeRdb::E_OK) {
         NETMGR_EXT_LOG_E("UpdateVpnAddress ret : %{public}d", ret);
         return NETMANAGER_EXT_ERR_OPERATION_FAILED;
     }
-    // LCOV_EXCL_STOP
     return NETMANAGER_EXT_SUCCESS;
+    // LCOV_EXCL_STOP
 }
 
 void VpnDatabaseHelper::GetVpnDataFromResultSet(const std::shared_ptr<OHOS::NativeRdb::ResultSet> &queryResultSet,

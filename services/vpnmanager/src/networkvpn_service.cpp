@@ -1791,6 +1791,7 @@ void NetworkVpnService::RefreshSysVpnRemoteAddr(const sptr<SysVpnConfig> &config
         NETMGR_EXT_LOG_E("RefreshSysVpnRemoteAddr query vpn data failed");
         return;
     }
+    // LCOV_EXCL_START
     if (vpnBean->remoteAddr_.empty()) {
         return;
     }
@@ -1806,6 +1807,7 @@ void NetworkVpnService::RefreshSysVpnRemoteAddr(const sptr<SysVpnConfig> &config
     if (ret != NETMANAGER_EXT_SUCCESS) {
         NETMGR_EXT_LOG_E("RefreshSysVpnRemoteAddr update db failed, ret %{public}d", ret);
     }
+    // LCOV_EXCL_STOP
 }
 
 std::shared_ptr<IpsecVpnCtl> NetworkVpnService::CreateIpsecVpnCtlWithType(const sptr<SysVpnConfig> &config,

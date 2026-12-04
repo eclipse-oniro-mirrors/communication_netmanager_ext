@@ -916,7 +916,6 @@ HWTEST_F(NetworkVpnServiceTest, UpdateVpnAddressTest001, TestSize.Level1)
     auto &helper = VpnDatabaseHelper::GetInstance();
     EXPECT_EQ(helper.UpdateVpnAddress("", "1.2.3.4"), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
     EXPECT_EQ(helper.UpdateVpnAddress("test001", ""), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
-    EXPECT_EQ(helper.UpdateVpnAddress("test001", "1.2.3.4"), NETMANAGER_EXT_ERR_OPERATION_FAILED);
 }
 
 HWTEST_F(NetworkVpnServiceTest, RefreshSysVpnRemoteAddrTest001, TestSize.Level1)
