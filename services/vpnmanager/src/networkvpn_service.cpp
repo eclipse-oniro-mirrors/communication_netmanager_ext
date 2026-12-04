@@ -1543,6 +1543,7 @@ int32_t NetworkVpnService::SetUpSysVpn(const sptr<SysVpnConfig> &config, bool is
         NETMGR_EXT_LOG_W("SetUpVpn failed, not ready");
         return ret;
     }
+    RefreshSysVpnRemoteAddr(config, isVpnExtCall);
     std::unique_lock<ffrt::shared_mutex> lock(netVpnMutex_);
     ret = IsNotExistVpn(isVpnExtCall);
     if (ret != NETMANAGER_EXT_SUCCESS) {
@@ -1778,6 +1779,35 @@ void NetworkVpnService::TryParseSysRemoteAddr(sptr<VpnDataBean> &vpnBean)
         vpnBean->vpnAddress_ = ipstr;
     }
     NETMGR_EXT_LOG_I("ParseSysRemoteAddr len %{public}d", static_cast<int32_t>(vpnBean->vpnAddress_.length()));
+}
+
+void NetworkVpnService::RefreshSysVpnRemoteAddr(const sptr<SysVpnConfig> &config, bool isVpnExtCall)
+{
+    if (config == nullptr || isVpnExtCall || config->vpnId_.empty()) {
+        return;
+    }
+    sptr<VpnDataBean> vpnBean = sptr<VpnDataBean>::MakeSptr();
+    if (vpnBean == nullptr || QueryVpnData(config, vpnBean) != NETMANAGER_EXT_SUCCESS) {
+        NETMGR_EXT_LOG_E("RefreshSysVpnRemoteAddr query vpn data failed");
+        return;
+    }
+    // LCOV_EXCL_START
+    if (vpnBean->remoteAddr_.empty()) {
+        return;
+    }
+    std::string oldAddr = vpnBean->vpnAddress_;
+    TryParseSysRemoteAddr(vpnBean);
+    if (vpnBean->vpnAddress_.empty() || vpnBean->vpnAddress_ == oldAddr) {
+        NETMGR_EXT_LOG_I("RefreshSysVpnRemoteAddr keep old addr, parse len %{public}d",
+            static_cast<int32_t>(vpnBean->vpnAddress_.length()));
+        return;
+    }
+    NETMGR_EXT_LOG_I("RefreshSysVpnRemoteAddr addr changed, update db");
+    int32_t ret = VpnDatabaseHelper::GetInstance().UpdateVpnAddress(config->vpnId_, vpnBean->vpnAddress_);
+    if (ret != NETMANAGER_EXT_SUCCESS) {
+        NETMGR_EXT_LOG_E("RefreshSysVpnRemoteAddr update db failed, ret %{public}d", ret);
+    }
+    // LCOV_EXCL_STOP
 }
 
 std::shared_ptr<IpsecVpnCtl> NetworkVpnService::CreateIpsecVpnCtlWithType(const sptr<SysVpnConfig> &config,

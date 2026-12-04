@@ -911,6 +911,25 @@ HWTEST_F(NetworkVpnServiceTest, TryParseSysRemoteAddrTest001, TestSize.Level1)
     instance_->TryParseSysRemoteAddr(vpnBean);
 }
 
+HWTEST_F(NetworkVpnServiceTest, UpdateVpnAddressTest001, TestSize.Level1)
+{
+    auto &helper = VpnDatabaseHelper::GetInstance();
+    EXPECT_EQ(helper.UpdateVpnAddress("", "1.2.3.4"), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
+    EXPECT_EQ(helper.UpdateVpnAddress("test001", ""), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
+}
+
+HWTEST_F(NetworkVpnServiceTest, RefreshSysVpnRemoteAddrTest001, TestSize.Level1)
+{
+    instance_->RefreshSysVpnRemoteAddr(nullptr, false);
+    ASSERT_NE(vpnConfig_, nullptr);
+    instance_->RefreshSysVpnRemoteAddr(vpnConfig_, true);
+    sptr<SysVpnConfig> emptyIdCfg = new (std::nothrow) IpsecVpnConfig();
+    ASSERT_NE(emptyIdCfg, nullptr);
+    instance_->RefreshSysVpnRemoteAddr(emptyIdCfg, false);
+    instance_->RefreshSysVpnRemoteAddr(vpnConfig_, false);
+    EXPECT_TRUE(true);
+}
+
 HWTEST_F(NetworkVpnServiceTest, IsSetUpReady001, TestSize.Level1)
 {
     NetManagerExtAccessToken accToken;
