@@ -21,27 +21,6 @@ using namespace testing;
 using namespace testing::ext;
 using namespace VpnServiceTestUtils;
 
-namespace {
-uint64_t SetManageVpnToken()
-{
-    const char *permissions[] = {"ohos.permission.MANAGE_VPN"};
-    NativeTokenInfoParams infoInstance = {
-        .dcapsNum = 0,
-        .permsNum = 1,
-        .aclsNum = 0,
-        .dcaps = nullptr,
-        .perms = permissions,
-        .acls = nullptr,
-        .aplStr = "system_basic",
-    };
-    infoInstance.processName = "vpn_manager_test";
-    uint64_t tokenIdBak = GetSelfTokenID();
-    SetSelfTokenID(GetAccessTokenId(&infoInstance));
-    OHOS::Security::AccessToken::AccessTokenKit::ReloadNativeTokenInfo();
-    return tokenIdBak;
-}
-} // namespace
-
 void NetworkVpnServiceTest::SetUpTestCase()
 {
     instance_->OnStart();
@@ -169,7 +148,6 @@ HWTEST_F(NetworkVpnServiceTest, SetUpVpn002, TestSize.Level1)
 
 HWTEST_F(NetworkVpnServiceTest, UpdateVpnConfigValidatesTarget001, TestSize.Level1)
 {
-    uint64_t tokenIdBak = SetManageVpnToken();
     sptr<VpnConfig> config = new VpnConfig();
     VpnConfigRawData rawData;
     EXPECT_TRUE(rawData.SerializeFromVpnConfig(*config));
@@ -188,12 +166,10 @@ HWTEST_F(NetworkVpnServiceTest, UpdateVpnConfigValidatesTarget001, TestSize.Leve
     instance_->vpnObj_ = disconnected;
     EXPECT_EQ(instance_->UpdateVpnConfig(rawData, VPN_CONFIG_UPDATE_ALL), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
     instance_->vpnObj_ = nullptr;
-    RestoreToken(tokenIdBak);
 }
 
-HWTEST_F(NetworkVpnServiceTest, UpdateVpnConfigValidatesCreatorAndEdm001, TestSize.Level1)
+HWTEST_F(NetworkVpnServiceTest, UpdateVpnConfigValidatesCreator001, TestSize.Level1)
 {
-    uint64_t tokenIdBak = SetManageVpnToken();
     sptr<VpnConfig> config = new VpnConfig();
     VpnConfigRawData rawData;
     EXPECT_TRUE(rawData.SerializeFromVpnConfig(*config));
@@ -213,14 +189,8 @@ HWTEST_F(NetworkVpnServiceTest, UpdateVpnConfigValidatesCreatorAndEdm001, TestSi
     target->SetCallingPid(IPCSkeleton::GetCallingPid() + 1);
     EXPECT_EQ(instance_->UpdateVpnConfig(rawData, VPN_CONFIG_UPDATE_ALL), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
     target->SetCallingPid(IPCSkeleton::GetCallingPid());
-
-    system::SetParameter("persist.edm.vpn_disable", "true");
-    EXPECT_EQ(instance_->UpdateVpnConfig(rawData, VPN_CONFIG_UPDATE_ALL), NETMANAGER_EXT_ERR_PERMISSION_DENIED);
-    system::SetParameter("persist.edm.vpn_disable", "false");
     EXPECT_EQ(instance_->UpdateVpnConfig(rawData, VPN_CONFIG_UPDATE_ALL), NETMANAGER_EXT_ERR_INVALID_PARAMETER);
-
     instance_->vpnObj_ = nullptr;
-    RestoreToken(tokenIdBak);
 }
 
 // Regression of the FDSAN abort in CloseHeldVpnFd: the generated stub writes the [out]

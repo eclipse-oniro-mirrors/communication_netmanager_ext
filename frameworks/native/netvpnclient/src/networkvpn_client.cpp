@@ -333,9 +333,6 @@ int32_t NetworkVpnClient::UpdateVpnConfig(const sptr<VpnConfig> &config, uint32_
     }
     int32_t result = proxy->UpdateVpnConfig(rawdata, updateMask);
     if (result != NETMANAGER_EXT_SUCCESS) {
-        if (result == NETMANAGER_EXT_ERR_PERMISSION_DENIED || result == NETMANAGER_EXT_ERR_NOT_SYSTEM_CALL) {
-            return result;
-        }
         if (result == NETMANAGER_EXT_ERR_INVALID_PARAMETER || result == NETMANAGER_EXT_ERR_PARAMETER_ERROR) {
             return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
         }
