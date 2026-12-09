@@ -18,6 +18,7 @@
 #include "netsys_controller.h"
 #include <arpa/inet.h>
 #include <cctype>
+#include <cstdio>
 #include <sstream>
 #include <securec.h>
 
@@ -783,6 +784,224 @@ std::vector<std::string> NetTrafficFilterIptablesCommandBuilder::BuildPacketFilt
     }
 
     return commands;
+}
+
+namespace {
+constexpr const char *HOOK_PREROUTING = "PREROUTING";
+constexpr const char *HOOK_OUTPUT = "OUTPUT";
+/* lo 接应/打标守卫掩码：与 base TproxySocketManager 段位一致（bit21-28） */
+constexpr uint32_t TPROXY_MARK_MASK = 0x1FE00000;
+constexpr size_t   CMD_BUF_LEN = 512;
+constexpr size_t   MAC_ADDR_LEN = 6;
+} // namespace
+
+/** 源 MAC 匹配片段（仅 _PRE 外部规则；受控格式化，不透传原始字符串） */
+std::string NetTrafficFilterIptablesCommandBuilder::FormatMacMatch(const uint8_t srcMac[6])
+{
+    std::string mac = "-m mac --mac-source ";
+    char byte[sizeof("00")] = {0};
+    for (size_t i = 0; i < MAC_ADDR_LEN; i++) {
+        if (i != 0) {
+            mac += ":";
+        }
+        if (snprintf_s(byte, sizeof(byte), sizeof(byte) - 1, "%02x", srcMac[i]) < 0) {
+            NETMGR_EXT_LOG_E("FormatMacMatch snprintf_s failed");
+            return "";
+        }
+        mac += byte;
+    }
+    return mac;
+}
+
+/** 正向 UID 匹配片段（仅 _OUT 链；"拦谁"——rule 的 uidStart/uidEnd） */
+std::string NetTrafficFilterIptablesCommandBuilder::FormatUidMatch(uint32_t uidStart,
+                                                                   uint32_t uidEnd)
+{
+    char buf[64] = {0};
+    if (uidStart == uidEnd) {
+        if (snprintf_s(buf, sizeof(buf), sizeof(buf) - 1, "-m owner --uid-owner %u", uidStart) < 0) {
+            NETMGR_EXT_LOG_E("FormatUidMatch snprintf_s failed");
+            return "";
+        }
+    } else {
+        if (snprintf_s(buf, sizeof(buf), sizeof(buf) - 1, "-m owner --uid-owner %u-%u",
+            uidStart, uidEnd) < 0) {
+            NETMGR_EXT_LOG_E("FormatUidMatch range snprintf_s failed");
+            return "";
+        }
+    }
+    return buf;
+}
+
+/**
+ * 生成 UDP TPROXY 规则命令组。
+ *
+ * @param rule      规则（已通过服务端校验：hookPoint/UID/srcMac 约束均合法）
+ * @param res       redirector 上下文中的 TproxyResource（mark/proxyPort 从此取）
+ * @param chainBase 链名基址：调用方用真实签名 GenerateChainName(uid, groupId)
+ *                  生成后传入（rule 拿不到 uid/groupId）
+ * @param proxyUid  redirector 归属 callingUid（防环排除对象；"别拦代理自己"，
+ *                  与正向匹配 UID 是两个独立 match）
+ * @param outCmds   [out] 生成的命令列表，交给 AppendRulesAtomic 原子执行
+ */
+/* PREROUTING 分支：仅生成 _PRE 外部入向规则。
+ * 五元组（源/目的 IP、源/目的端口）+ 入接口 + 源 MAC；
+ * 不得含 UID/owner（PREROUTING 无 socket 归属概念）。
+ * "! -i lo" 排除本机重路由回环包（回环由建链时的 mark 接应规则处理）；
+ * mark 0 守卫避免与其他 redirector 已打标的包重复投递 */
+void NetTrafficFilterIptablesCommandBuilder::BuildTproxyPreroutingRuleCmd(
+    const TrafficFilterRedirectRule &rule, const TproxyResource &res,
+    const std::string &chainPre, std::vector<std::string> &outCmds)
+{
+    char cmd[CMD_BUF_LEN];
+    std::string cmdStr;
+    cmdStr.reserve(CMD_BUF_LEN);
+    cmdStr.append("-t mangle -A ").append(chainPre).append(" -p udp")
+          .append(FormatIPMatch(rule.srcIp_, true))
+          .append(FormatIPMatch(rule.dstIp_, false))
+          .append(FormatPortMatch(rule.srcPort_, true, NETTRAFFICFILTER_PROTO_UDP))
+          .append(FormatPortMatch(rule.dstPort_, false, NETTRAFFICFILTER_PROTO_UDP));
+    if (rule.inInterface_.enabled_) {                       // 入接口
+        /* 显式入接口本身已排除 lo，再拼 "! -i lo" 会形成重复 -i。
+         * FormatInterfaceMatch 自带前导空格，不能再额外 append(" ")，
+         * 否则会出现双空格，ForkExec 切分后产生空参数，iptables 直接报错。 */
+        cmdStr.append(FormatInterfaceMatch(rule.inInterface_, true));
+    } else {
+        cmdStr.append(" ! -i lo");
+    }
+    if (rule.srcMacEnabled_) {
+        const std::string macMatch = FormatMacMatch(rule.srcMac_);
+        if (macMatch.empty()) {
+            return;
+        }
+        cmdStr.append(" ").append(macMatch);
+    }
+    if (snprintf_s(cmd, sizeof(cmd), sizeof(cmd) - 1, " -m mark --mark 0/0x%x", TPROXY_MARK_MASK) < 0) {
+        NETMGR_EXT_LOG_E("BuildTproxyPreroutingRuleCmd guard snprintf_s failed");
+        return;
+    }
+    cmdStr.append(cmd);
+    if (snprintf_s(cmd, sizeof(cmd), sizeof(cmd) - 1, " -j TPROXY --on-port %u --tproxy-mark 0x%x/0x%x",
+        res.proxyPort, res.tproxyMark, TPROXY_MARK_MASK) < 0) {
+        NETMGR_EXT_LOG_E("BuildTproxyPreroutingRuleCmd target snprintf_s failed");
+        return;
+    }
+    cmdStr.append(cmd);
+    outCmds.push_back(cmdStr);
+}
+
+/* OUTPUT 分支：仅生成 _OUT 打标规则。
+ * lo 接应规则已在 BuildTproxyChainCreateCommands 中生成一次，此处不重复。
+ * 正向 UID 匹配（可选，"拦谁"）：只有两侧都显式设置才生效
+ * （未设置语义为 UINT32_MAX，与既有 ValidateUidMatch 一致）；
+ * 打标守卫：只给未打标的包打标（MARK 非终止 target，无守卫时
+ * 多 redirector 重叠匹配会被后链覆盖 mark）；
+ * 独立 owner 排除（"别拦代理自己"）：取 redirector 归属 callingUid，
+ * 写死不提供开关；与正向 UID 匹配互不干扰 */
+void NetTrafficFilterIptablesCommandBuilder::BuildTproxyOutputRuleCmd(
+    const TrafficFilterRedirectRule &rule, const TproxyResource &res,
+    const std::string &chainOut, uint32_t proxyUid, std::vector<std::string> &outCmds)
+{
+    char cmd[CMD_BUF_LEN];
+    std::string cmdStr;
+    cmdStr.reserve(CMD_BUF_LEN);
+    cmdStr.append("-t mangle -A ").append(chainOut).append(" -p udp")
+          .append(FormatIPMatch(rule.srcIp_, true))
+          .append(FormatIPMatch(rule.dstIp_, false))
+          .append(FormatPortMatch(rule.srcPort_, true, NETTRAFFICFILTER_PROTO_UDP))
+          .append(FormatPortMatch(rule.dstPort_, false, NETTRAFFICFILTER_PROTO_UDP));
+    if (rule.outInterface_.enabled_) {                      // 出接口仅 OUTPUT 合法
+        /* FormatInterfaceMatch 自带前导空格，避免双空格产生空参数 */
+        cmdStr.append(FormatInterfaceMatch(rule.outInterface_, false));
+    }
+    const bool hasUidMatch = rule.uidStart_ != UINT32_MAX && rule.uidEnd_ != UINT32_MAX;
+    if (hasUidMatch) {
+        const std::string uidMatch = FormatUidMatch(rule.uidStart_, rule.uidEnd_);
+        if (uidMatch.empty()) {
+            return;
+        }
+        cmdStr.append(" ").append(uidMatch);
+    }
+    if (snprintf_s(cmd, sizeof(cmd), sizeof(cmd) - 1, " -m mark --mark 0/0x%x", TPROXY_MARK_MASK) < 0) {
+        NETMGR_EXT_LOG_E("BuildTproxyOutputRuleCmd guard snprintf_s failed");
+        return;
+    }
+    cmdStr.append(cmd);
+    if (snprintf_s(cmd, sizeof(cmd), sizeof(cmd) - 1, " -m owner ! --uid-owner %u", proxyUid) < 0) {
+        NETMGR_EXT_LOG_E("BuildTproxyOutputRuleCmd owner snprintf_s failed");
+        return;
+    }
+    cmdStr.append(cmd);
+    if (snprintf_s(cmd, sizeof(cmd), sizeof(cmd) - 1, " -j MARK --set-mark 0x%x/0x%x",
+        res.tproxyMark, TPROXY_MARK_MASK) < 0) {
+        NETMGR_EXT_LOG_E("BuildTproxyOutputRuleCmd mark snprintf_s failed");
+        return;
+    }
+    cmdStr.append(cmd);
+    outCmds.push_back(cmdStr);
+}
+
+void NetTrafficFilterIptablesCommandBuilder::BuildTproxyRuleCommands(
+    const TrafficFilterRedirectRule &rule, const TproxyResource &res,
+    const std::string &chainBase, uint32_t proxyUid, std::vector<std::string> &outCmds)
+{
+    const std::string chainPre = chainBase + "_PRE";
+    const std::string chainOut = chainBase + "_OUT";
+    if (rule.hookPoint_ == static_cast<int32_t>(TrafficFilterHookPoint::HOOK_PREROUTING)) {
+        BuildTproxyPreroutingRuleCmd(rule, res, chainPre, outCmds);
+        return;
+    }
+    BuildTproxyOutputRuleCmd(rule, res, chainOut, proxyUid, outCmds);
+}
+
+/** UDP 双链建链命令（首条 UDP 规则时执行，含一次性 lo 接应规则） */
+void NetTrafficFilterIptablesCommandBuilder::BuildTproxyChainCreateCommands(
+    const std::string &chainBase, const TproxyResource &res,
+    std::vector<std::string> &outCmds)
+{
+    char cmd[CMD_BUF_LEN];
+    /* lo 接应规则：本机包打标重路由后经 lo 绕回，以 iif=lo 再入 PREROUTING；
+     * 按 mark 归属匹配（不镜像五元组），每个 redirector 只生成一次 */
+    if (snprintf_s(cmd, sizeof(cmd), sizeof(cmd) - 1,
+        "-t mangle -A %s_PRE -i lo -p udp -m mark --mark 0x%x/0x%x "
+        "-j TPROXY --on-port %u --tproxy-mark 0x%x/0x%x",
+        chainBase.c_str(), res.tproxyMark, TPROXY_MARK_MASK,
+        res.proxyPort, res.tproxyMark, TPROXY_MARK_MASK) < 0) {
+        NETMGR_EXT_LOG_E("BuildTproxyChainCreateCommands snprintf_s failed");
+        return;
+    }
+    outCmds.push_back("-t mangle -N " + chainBase + "_PRE");
+    outCmds.push_back("-t mangle -N " + chainBase + "_OUT");
+    outCmds.push_back(cmd);
+}
+
+/** UDP 双链挂主链命令（pos 按 priority 排序，复用 UpdateGlobalJumpRules 模式） */
+void NetTrafficFilterIptablesCommandBuilder::BuildTproxyJumpCommands(
+    const std::string &chainBase, uint32_t position, std::vector<std::string> &outCmds)
+{
+    char cmdPre[CMD_BUF_LEN];
+    char cmdOut[CMD_BUF_LEN];
+    if (snprintf_s(cmdPre, sizeof(cmdPre), sizeof(cmdPre) - 1, "-t mangle -I %s %u -j %s_PRE",
+        HOOK_PREROUTING, position, chainBase.c_str()) < 0 ||
+        snprintf_s(cmdOut, sizeof(cmdOut), sizeof(cmdOut) - 1, "-t mangle -I %s %u -j %s_OUT",
+        HOOK_OUTPUT, position, chainBase.c_str()) < 0) {
+        NETMGR_EXT_LOG_E("BuildTproxyJumpCommands snprintf_s failed");
+        return;
+    }
+    outCmds.push_back(cmdPre);
+    outCmds.push_back(cmdOut);
+}
+
+/** UDP 双链清理命令（摘挂→清空→删链，Destroy/OnProcessDied 路径） */
+void NetTrafficFilterIptablesCommandBuilder::BuildTproxyChainDeleteCommands(
+    const std::string &chainBase, std::vector<std::string> &outCmds)
+{
+    outCmds.push_back("-t mangle -D PREROUTING -j " + chainBase + "_PRE");
+    outCmds.push_back("-t mangle -D OUTPUT -j " + chainBase + "_OUT");
+    outCmds.push_back("-t mangle -F " + chainBase + "_PRE");
+    outCmds.push_back("-t mangle -F " + chainBase + "_OUT");
+    outCmds.push_back("-t mangle -X " + chainBase + "_PRE");
+    outCmds.push_back("-t mangle -X " + chainBase + "_OUT");
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

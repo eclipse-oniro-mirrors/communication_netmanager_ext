@@ -15,9 +15,11 @@
 
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #include "errors.h"
 #include "ipc_object_stub.h"
+#include "ipc_skeleton.h"
 #include "ipc_types.h"
 #include "message_parcel.h"
 #include "netfirewall_hisysevent.h"
@@ -94,6 +96,8 @@ NetFirewallStub::NetFirewallStub()
         &NetFirewallStub::OnClearPacketRule};
     memberFuncMap_[static_cast<uint32_t>(SEND_VERDICT)] = {PERMISSION_TRAFFIC_FILTER,
         &NetFirewallStub::OnSendVerdict};
+    memberFuncMap_[static_cast<uint32_t>(GET_TPROXY_FD)] = {PERMISSION_TRAFFIC_FILTER,
+        &NetFirewallStub::OnGetTproxyFd};
 }
 
 int32_t NetFirewallStub::CheckFirewallPermission(std::string &strPermission)
@@ -652,6 +656,36 @@ int32_t NetFirewallStub::OnSendVerdict(MessageParcel &data, MessageParcel &reply
     }
     int32_t ret = SendVerdict(queueNum, packetId, verdict, mark);
     return ret;
+}
+
+int32_t NetFirewallStub::OnGetTproxyFd(MessageParcel &data, MessageParcel &reply)
+{
+    std::string redirectorId;
+    if (!data.ReadString(redirectorId)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    /* uid 以 IPC 内核可信来源为准，不信任客户端自带值 */
+    int32_t callingUid = static_cast<int32_t>(IPCSkeleton::GetCallingUid());
+    int32_t fd = -1;
+    int32_t ret = GetTproxyFd(redirectorId, callingUid, fd);
+    if (!reply.WriteInt32(ret)) {
+        if (fd >= 0) {
+            close(fd);
+        }
+        return NETMANAGER_EXT_ERR_WRITE_REPLY_FAIL;
+    }
+    if (ret != FIREWALL_SUCCESS || fd < 0) {
+        if (fd >= 0) {
+            close(fd);
+        }
+        return ret;
+    }
+    if (!reply.WriteFileDescriptor(fd)) {
+        close(fd);
+        return NETMANAGER_EXT_ERR_WRITE_REPLY_FAIL;
+    }
+    close(fd);
+    return FIREWALL_SUCCESS;
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

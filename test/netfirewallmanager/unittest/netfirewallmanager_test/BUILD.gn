@@ -48,6 +48,7 @@ ohos_unittest("netfirewallmanager_test") {
     "nettrafficfilter_iptables_command_builder_test.cpp",
     "nettrafficfilter_packetrule_manager_test.cpp",
     "nettrafficfilter_redirect_manager_test.cpp",
+    "nettrafficfilter_tproxy_test.cpp",
     "nettrafficfilter_redirector_context_test.cpp",
     "nettrafficfilter_nfqueue_test.cpp",
   ]
@@ -57,6 +58,7 @@ ohos_unittest("netfirewallmanager_test") {
     "$EXT_SECURITY_PATH/security",
     "$NETFIREWALLMANAGER_SOURCE_DIR/include",
     "$EXT_INNERKITS_ROOT/netfirewallclient/include",
+    "$NETMANAGER_EXT_ROOT/interfaces/kits/c/net_trafficfilter",
     "$NETMANAGER_EXT_ROOT/test/netmanager_ext_mock_test",
     "$NETMANAGER_EXT_ROOT/frameworks/js/napi/netfirewall/include",
     "$NETMANAGER_EXT_ROOT/frameworks/js/napi/netfirewall/include/context",

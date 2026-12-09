@@ -76,6 +76,8 @@ public:
     virtual int32_t DestroyPacketController(const std::string& packetControllerId) = 0;
     virtual int32_t SendVerdict(int32_t queueNum, uint32_t packetId, uint32_t verdict, uint32_t mark) = 0;
 
+    virtual int32_t GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd) = 0;
+
     enum {
         SET_NET_FIREWALL_STATUS,
         GET_NET_FIREWALL_STATUS,
@@ -103,6 +105,7 @@ public:
         CREATE_PACKET_CONTROLLER,
         DESTROY_PACKET_CONTROLLER,
         SEND_VERDICT,
+        GET_TPROXY_FD,
     };
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.NetManagerStandard.INetFirewallService");
 };

@@ -839,5 +839,48 @@ int32_t NetFirewallProxy::SendVerdict(int32_t queueNum, uint32_t packetId, uint3
     }
     return ret;
 }
+
+int32_t NetFirewallProxy::GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd)
+{
+    MessageParcel data;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        NETMGR_EXT_LOG_E("GetTproxyFd: WriteInterfaceToken failed");
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    if (!data.WriteString(redirectorId)) {
+        NETMGR_EXT_LOG_E("GetTproxyFd: WriteString redirectorId failed");
+        return NETMANAGER_EXT_ERR_WRITE_DATA_FAIL;
+    }
+    if (!data.WriteInt32(callingUid)) {
+        NETMGR_EXT_LOG_E("GetTproxyFd: WriteInt32 callingUid failed");
+        return NETMANAGER_EXT_ERR_WRITE_DATA_FAIL;
+    }
+    sptr<IRemoteObject> remote = Remote();
+    if (remote == nullptr) {
+        NETMGR_EXT_LOG_E("GetTproxyFd: Remote is null");
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = remote->SendRequest(static_cast<uint32_t>(GET_TPROXY_FD), data, reply, option);
+    if (ret != FIREWALL_SUCCESS) {
+        NETMGR_EXT_LOG_E("GetTproxyFd: proxy SendRequest failed, error code: [%{public}d]", ret);
+        return ret;
+    }
+    int32_t result = FIREWALL_SUCCESS;
+    if (!reply.ReadInt32(result)) {
+        NETMGR_EXT_LOG_E("GetTproxyFd: ReadInt32 result failed");
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    if (result != FIREWALL_SUCCESS) {
+        return result;
+    }
+    fd = reply.ReadFileDescriptor();
+    if (fd < 0) {
+        NETMGR_EXT_LOG_E("GetTproxyFd: ReadFileDescriptor failed");
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    return FIREWALL_SUCCESS;
+}
 } // namespace NetManagerStandard
 } // namespace OHOS

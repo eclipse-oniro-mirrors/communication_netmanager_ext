@@ -42,5 +42,9 @@
     {
         "first_introduced": "26.0.0",
         "name": "OH_TrafficFilter_QueryProcess"
+    },
+    {
+        "first_introduced": "26.1.0",
+        "name": "OH_TrafficFilter_GetTproxyFd"
     }
 ]

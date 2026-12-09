@@ -26,6 +26,7 @@
 
 #include <poll.h>
 #include <sys/socket.h>
+#include <unistd.h>
 #include <linux/netlink.h>
 
 using namespace OHOS::NetManagerStandard;
@@ -392,8 +393,9 @@ static bool ValidateBasicRuleFields(const OH_TrafficFilter_RedirectRule* rule)
         return false;
     }
 
-    if (rule->protocol != OH_TRAFFICFILTER_PROTO_TCP) {
-        NETMGR_EXT_LOG_E("Invalid protocol: %{public}u (must be TCP=6)", rule->protocol);
+    if (rule->protocol != OH_TRAFFICFILTER_PROTO_TCP &&
+        rule->protocol != OH_TRAFFICFILTER_PROTO_UDP) {
+        NETMGR_EXT_LOG_E("Invalid protocol: %{public}u (TCP=6 or UDP=17)", rule->protocol);
         return false;
     }
 
@@ -499,23 +501,26 @@ static bool ValidateRuleAttributes(const OH_TrafficFilter_RedirectRule* rule)
         return false;
     }
 
-    bool hasValidProxyIpFamily = (rule->proxyIp.family == OH_TRAFFICFILTER_IP_FAMILY_V4 ||
-        rule->proxyIp.family == OH_TRAFFICFILTER_IP_FAMILY_V6);
-    if (!hasValidProxyIpFamily) {
-        NETMGR_EXT_LOG_E("Invalid proxyIp family: %{public}d", rule->proxyIp.family);
-        return false;
-    }
-    if (!IsValidIPAddress(rule->proxyIp)) {
-        NETMGR_EXT_LOG_E("Invalid proxyIp bytes");
-        return false;
-    }
-    if (IsAllZeroIP(rule->proxyIp)) {
-        NETMGR_EXT_LOG_E("Invalid proxyIp: all zero");
-        return false;
-    }
-    if (rule->proxyPort == 0) {
-        NETMGR_EXT_LOG_E("Invalid proxyPort");
-        return false;
+    /* proxyIp/proxyPort 是 TCP DNAT 目标；UDP 走 TPROXY 不改包，不要求填写 */
+    if (rule->protocol != OH_TRAFFICFILTER_PROTO_UDP) {
+        bool hasValidProxyIpFamily = (rule->proxyIp.family == OH_TRAFFICFILTER_IP_FAMILY_V4 ||
+            rule->proxyIp.family == OH_TRAFFICFILTER_IP_FAMILY_V6);
+        if (!hasValidProxyIpFamily) {
+            NETMGR_EXT_LOG_E("Invalid proxyIp family: %{public}d", rule->proxyIp.family);
+            return false;
+        }
+        if (!IsValidIPAddress(rule->proxyIp)) {
+            NETMGR_EXT_LOG_E("Invalid proxyIp bytes");
+            return false;
+        }
+        if (IsAllZeroIP(rule->proxyIp)) {
+            NETMGR_EXT_LOG_E("Invalid proxyIp: all zero");
+            return false;
+        }
+        if (rule->proxyPort == 0) {
+            NETMGR_EXT_LOG_E("Invalid proxyPort");
+            return false;
+        }
     }
 
     return true;
@@ -538,6 +543,72 @@ static bool ValidateRedirectRule(const OH_TrafficFilter_RedirectRule* rule)
     return true;
 }
 
+/* C 规则基础字段转换：五元组匹配面 + UID + 代理目标（TCP DNAT 用） */
+static bool ConvertCRedirectRuleBaseFields(
+    const OH_TrafficFilter_RedirectRule* cRule, TrafficFilterRedirectRule& ipcRule)
+{
+    if (!ConvertCIPMatchToIPCMATCH(cRule->srcIp, ipcRule.srcIp_)) {
+        return false;
+    }
+    if (!ConvertCPortMatchToPortMatch(cRule->srcPort, ipcRule.srcPort_)) {
+        return false;
+    }
+    if (!ConvertCIPMatchToIPCMATCH(cRule->dstIp, ipcRule.dstIp_)) {
+        return false;
+    }
+    if (!ConvertCPortMatchToPortMatch(cRule->dstPort, ipcRule.dstPort_)) {
+        return false;
+    }
+    if (!ConvertCInterfaceMatchToInterfaceMatch(cRule->inInterface, ipcRule.inInterface_)) {
+        return false;
+    }
+    if (!ConvertCInterfaceMatchToInterfaceMatch(cRule->outInterface, ipcRule.outInterface_)) {
+        return false;
+    }
+    ipcRule.uidStart_ = cRule->uidStart;
+    ipcRule.uidEnd_ = cRule->uidEnd;
+    if (!ConvertCIPAddressToIPC(cRule->proxyIp, ipcRule.proxyIp_)) {
+        return false;
+    }
+    ipcRule.proxyPort_ = cRule->proxyPort;
+    return true;
+}
+
+/* C 规则尾部扩展字段转换：srcMac/srcMacEnabled 与 tproxy 三项（udp.md §5.2）。
+ * 旧应用 size 不覆盖对应字段时保持默认值（srcMac 全零、tproxy 0=自动分配） */
+static bool ConvertCRedirectRuleExtFields(
+    const OH_TrafficFilter_RedirectRule* cRule, TrafficFilterRedirectRule& ipcRule)
+{
+    if (IsFieldInSize(cRule->size,
+        offsetof(OH_TrafficFilter_RedirectRule, srcMac), sizeof(cRule->srcMac))) {
+        if (memcpy_s(ipcRule.srcMac_, sizeof(ipcRule.srcMac_), cRule->srcMac,
+            sizeof(cRule->srcMac)) != EOK) {
+            return false;
+        }
+    }
+    if (IsFieldInSize(cRule->size,
+        offsetof(OH_TrafficFilter_RedirectRule, srcMacEnabled),
+        sizeof(cRule->srcMacEnabled))) {
+        ipcRule.srcMacEnabled_ = (cRule->srcMacEnabled != 0);
+    }
+    if (IsFieldInSize(cRule->size,
+        offsetof(OH_TrafficFilter_RedirectRule, tproxyLocalPort),
+        sizeof(cRule->tproxyLocalPort))) {
+        ipcRule.tproxyLocalPort_ = cRule->tproxyLocalPort;
+    }
+    if (IsFieldInSize(cRule->size,
+        offsetof(OH_TrafficFilter_RedirectRule, tproxyMark),
+        sizeof(cRule->tproxyMark))) {
+        ipcRule.tproxyMark_ = cRule->tproxyMark;
+    }
+    if (IsFieldInSize(cRule->size,
+        offsetof(OH_TrafficFilter_RedirectRule, tproxyTableId),
+        sizeof(cRule->tproxyTableId))) {
+        ipcRule.tproxyTableId_ = cRule->tproxyTableId;
+    }
+    return true;
+}
+
 static bool ConvertCRedirectRuleToIPCRule(
     const OH_TrafficFilter_RedirectRule* cRule, TrafficFilterRedirectRule& ipcRule)
 {
@@ -549,40 +620,10 @@ static bool ConvertCRedirectRuleToIPCRule(
     ipcRule.hookPoint_ = static_cast<int32_t>(cRule->hookPoint);
     ipcRule.protocol_ = cRule->protocol;
 
-    if (!ConvertCIPMatchToIPCMATCH(cRule->srcIp, ipcRule.srcIp_)) {
+    if (!ConvertCRedirectRuleBaseFields(cRule, ipcRule)) {
         return false;
     }
-
-    if (!ConvertCPortMatchToPortMatch(cRule->srcPort, ipcRule.srcPort_)) {
-        return false;
-    }
-
-    if (!ConvertCIPMatchToIPCMATCH(cRule->dstIp, ipcRule.dstIp_)) {
-        return false;
-    }
-
-    if (!ConvertCPortMatchToPortMatch(cRule->dstPort, ipcRule.dstPort_)) {
-        return false;
-    }
-
-    if (!ConvertCInterfaceMatchToInterfaceMatch(cRule->inInterface, ipcRule.inInterface_)) {
-        return false;
-    }
-
-    if (!ConvertCInterfaceMatchToInterfaceMatch(cRule->outInterface, ipcRule.outInterface_)) {
-        return false;
-    }
-
-    ipcRule.uidStart_ = cRule->uidStart;
-    ipcRule.uidEnd_ = cRule->uidEnd;
-
-    if (!ConvertCIPAddressToIPC(cRule->proxyIp, ipcRule.proxyIp_)) {
-        return false;
-    }
-
-    ipcRule.proxyPort_ = cRule->proxyPort;
-
-    return true;
+    return ConvertCRedirectRuleExtFields(cRule, ipcRule);
 }
 
 static bool ValidateMacAddress(const std::string& mac)
@@ -1143,6 +1184,35 @@ bool RedirectorAdapterManager::GetRedirectorId(OH_TrafficFilter_Redirector* redi
 
     redirectorId = it->second;
     return true;
+}
+
+int32_t RedirectorAdapterManager::GetTproxyFd(OH_TrafficFilter_Redirector* redirector, int32_t* fd)
+{
+    if (redirector == nullptr || fd == nullptr) {
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    *fd = -1;
+
+    std::string redirectorId;
+    if (!GetRedirectorId(redirector, redirectorId)) {
+        NETMGR_EXT_LOG_E("GetTproxyFd: redirector handle not found");
+        return OH_TRAFFICFILTER_ERROR_NOT_FOUND;
+    }
+
+    int32_t ret = NetFirewallClient::GetInstance().GetTproxyFd(redirectorId,
+        static_cast<int32_t>(getuid()), *fd);
+    if (ret != OH_TRAFFICFILTER_OK) {
+        NETMGR_EXT_LOG_E("GetTproxyFd failed, ret=%{public}d", ret);
+        const bool isPublicError = ret == OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED ||
+            (ret >= OH_TRAFFICFILTER_ERROR_INVALID_PARAM && ret <= OH_TRAFFICFILTER_ERROR_TPROXY_ERROR);
+        return isPublicError ? ret : OH_TRAFFICFILTER_ERROR_TPROXY_ERROR;
+    }
+    if (*fd < 0) {
+        /* fd 必须经 Binder fd 通道过户（框架 ReadFileDescriptor 内部 dup） */
+        NETMGR_EXT_LOG_E("GetTproxyFd: invalid fd after IPC");
+        return OH_TRAFFICFILTER_ERROR_TPROXY_ERROR;
+    }
+    return OH_TRAFFICFILTER_OK;
 }
 
 void RedirectorAdapterManager::RemoveRedirector(OH_TrafficFilter_Redirector* redirector)

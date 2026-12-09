@@ -114,6 +114,8 @@ public:
 
     int32_t ClearRedirectRule(OH_TrafficFilter_Redirector* redirector);
 
+    int32_t GetTproxyFd(OH_TrafficFilter_Redirector* redirector, int32_t* fd);
+
     int32_t QueryProcess(const OH_TrafficFilter_ConnectionInfo* connectionInfo,
         OH_TrafficFilter_ProcessInfo* processInfo);
 

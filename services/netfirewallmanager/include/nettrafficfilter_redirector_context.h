@@ -16,15 +16,33 @@
 #ifndef NETTRAFFICFILTER_REDIRECTOR_CONTEXT_H
 #define NETTRAFFICFILTER_REDIRECTOR_CONTEXT_H
 
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
 #include <vector>
+#include "ffrt.h"
 #include "netfirewall_common.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
+
+/**
+ * TPROXY 监听资源，与 redirector 同生命周期，字段定义见设计说明书 §6.1。
+ * family 保存内核族（AF_INET / AF_INET6），不是内部枚举 TrafficFilterIPFamily。
+ */
+struct TproxyResource {
+    int32_t tproxyId = -1;   // base 监听 socket 资源表键（按族单建）
+    int32_t tproxyFd = -1;   // 缓存的监听 fd（SA 持有）
+    uint16_t proxyPort = 0;  // 监听端口（ext 分配器分配）
+    uint8_t family = 0;      // AF_INET / AF_INET6（首条 UDP 规则声明）
+    uint32_t tproxyMark = 0; // fwmark
+    uint32_t tableId = 0;    // 策略路由表 ID
+    uint64_t backendGeneration = 0; // 创建 socket 时的 SA 1158 服务代次
+    bool recoveryNeeded = false;    // 数据面待重建；旧代次 tproxyId 禁止再用于 Close
+    bool valid = false;
+};
 
 class NetTrafficFilterRedirectorContext {
 public:
@@ -53,6 +71,18 @@ public:
         callingUid_ = uid;
         callingPid_ = pid;
     }
+    const TproxyResource& GetTproxyResource() const { return tproxyResource_; }
+    TproxyResource& GetTproxyResource() { return tproxyResource_; }
+    /**
+     * redirector 级规则/资源操作互斥锁。
+     * 锁纪律（udp.md §7.6）：manager.mutex_ 只保护 redirectors_ 表读写；
+     * 本锁保护单个 redirector 的资源状态与规则下发，iptables/ip/Binder
+     * 等 I/O 在本锁内执行，不持 manager.mutex_，避免阻塞其他 redirector。
+     * 锁序约定：禁止「持有 manager.mutex_ 时再取本锁」；允许反方向
+     * （持本锁后短暂取 manager.mutex_ 做查表校验），全局不存在前一种
+     * 嵌套路径，故无 ABBA 死锁。
+     */
+    ffrt::mutex& GetRuleMutex() { return ruleMutex_; }
 
 private:
     std::string redirectorId_;
@@ -64,6 +94,8 @@ private:
     bool isPaused_;
     int32_t callingUid_;
     int32_t callingPid_;
+    TproxyResource tproxyResource_;
+    ffrt::mutex ruleMutex_;
 };
 
 } // namespace NetManagerStandard

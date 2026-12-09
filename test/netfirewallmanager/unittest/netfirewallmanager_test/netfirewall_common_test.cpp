@@ -831,6 +831,43 @@ HWTEST_F(TrafficFilterRedirectRuleTest, MarshallingAndUnmarshalling002, TestSize
     EXPECT_EQ(result->proxyPort_, 5353);
 }
 
+HWTEST_F(TrafficFilterRedirectRuleTest, MarshallingAndUnmarshalling003, TestSize.Level0)
+{
+    TrafficFilterRedirectRule rule;
+    rule.priority_ = 300;
+    rule.hookPoint_ = 3; // PREROUTING
+    rule.protocol_ = 17; // UDP
+    rule.srcIp_.type_ = 0; // ANY
+    rule.srcPort_.type_ = 0; // ANY
+    rule.dstIp_.type_ = 0; // ANY
+    rule.dstPort_.type_ = 0; // ANY
+    rule.uidStart_ = 20000;
+    rule.uidEnd_ = 20010;
+    rule.proxyIp_.family_ = 1;
+    inet_pton(AF_INET, "127.0.0.1", rule.proxyIp_.addr_);
+    rule.proxyPort_ = 16000;
+    const uint8_t srcMac[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+    for (size_t i = 0; i < sizeof(srcMac); ++i) {
+        rule.srcMac_[i] = srcMac[i];
+    }
+    rule.srcMacEnabled_ = true;
+    rule.tproxyLocalPort_ = 16001;
+    rule.tproxyMark_ = 0x100;
+    rule.tproxyTableId_ = 100;
+
+    Parcel parcel;
+    EXPECT_TRUE(rule.Marshalling(parcel));
+    sptr<TrafficFilterRedirectRule> result = TrafficFilterRedirectRule::Unmarshalling(parcel);
+    ASSERT_NE(result, nullptr);
+    for (size_t i = 0; i < sizeof(srcMac); ++i) {
+        EXPECT_EQ(result->srcMac_[i], srcMac[i]);
+    }
+    EXPECT_EQ(result->srcMacEnabled_, true);
+    EXPECT_EQ(result->tproxyLocalPort_, 16001);
+    EXPECT_EQ(result->tproxyMark_, 0x100);
+    EXPECT_EQ(result->tproxyTableId_, 100);
+}
+
 HWTEST_F(InterfaceNameValidationTest, CheckRuleStringParamInterface001, TestSize.Level0)
 {
     SetMockHasStringProperties(false);

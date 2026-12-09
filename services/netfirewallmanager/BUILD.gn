@@ -20,6 +20,7 @@ config("netfirewall_manager_config") {
     "$EXT_INNERKITS_ROOT/netfirewallclient/include",
     "$NETFIREWALLMANAGER_SOURCE_DIR/include",
     "$NETFIREWALLMANAGER_SOURCE_DIR/include/manager",
+    "$NETMANAGER_EXT_ROOT/interfaces/kits/c/net_trafficfilter",
     "$NETWORKSHAREMANAGER_UTILS_DIR/event_report/include",
   ]
 
@@ -50,6 +51,8 @@ netfirewall_manager_sources = [
   "$NETFIREWALLMANAGER_SOURCE_DIR/src/nettrafficfilter_iptables_command_builder.cpp",
   "$NETFIREWALLMANAGER_SOURCE_DIR/src/nettrafficfilter_nfqueue_core.cpp",
   "$NETFIREWALLMANAGER_SOURCE_DIR/src/nettrafficfilter_redirect_manager.cpp",
+  "$NETFIREWALLMANAGER_SOURCE_DIR/src/nettrafficfilter_redirect_manager_tproxy.cpp",
+  "$NETFIREWALLMANAGER_SOURCE_DIR/src/nettrafficfilter_tproxy_resource_allocator.cpp",
   "$NETFIREWALLMANAGER_SOURCE_DIR/src/nettrafficfilter_redirector_context.cpp",
   "$NETFIREWALLMANAGER_SOURCE_DIR/src/netfirewall_uid_rule_generator.cpp",
   "$NETFIREWALLMANAGER_SOURCE_DIR/src/nettrafficfilter_packetrule_manager.cpp",

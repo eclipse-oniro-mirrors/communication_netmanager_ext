@@ -23,9 +23,18 @@
 #include "bundle_mgr_proxy.h"
 #include "bundle_mgr_client.h"
 #include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <cstdio>
+#include <cstring>
+#include <securec.h>
 #include <sstream>
 #include <iomanip>
 #include "netmanager_base_common_utils.h"
+#include "net_trafficfilter_type.h"
+#include "nettrafficfilter_tproxy_resource_allocator.h"
+#include "nettrafficfilter_redirect_manager_tproxy.h"
+#include "netfirewall_hisysevent.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -33,6 +42,7 @@ constexpr int32_t IPV6_PREFIX_MAX = 128;
 constexpr int32_t IPV4_PREFIX_MAX = 32;
 constexpr int32_t BUNDLE_LEN_MAX = 255;
 constexpr int32_t REDIRECTOR_ID_START = 1000;
+constexpr size_t IPTABLES_OP_LEN = sizeof(" -A ") - 1;  // " -A " / " -I " / " -N "
 
 static bool ValidateIPMatchType(int32_t type)
 {
@@ -439,8 +449,9 @@ bool NetTrafficFilterRedirectManager::ValidateProxyFamilyConsistency(const Traff
 
 NetTrafficFilterRedirectManager& NetTrafficFilterRedirectManager::GetInstance()
 {
-    static NetTrafficFilterRedirectManager instance;
-    return instance;
+    static std::shared_ptr<NetTrafficFilterRedirectManager> instance(
+        new NetTrafficFilterRedirectManager());
+    return *instance;
 }
 
 NetTrafficFilterRedirectManager::NetTrafficFilterRedirectManager()
@@ -457,6 +468,10 @@ int32_t NetTrafficFilterRedirectManager::CreateRedirector(const std::string& bun
     if (!ValidateCreateRedirectorParams(bundleName, groupId, priority)) {
         NETMGR_EXT_LOG_E("CreateRedirector parameter validation failed");
         return TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    int32_t recoveryRet = EnsureSa8300TproxyRecovery();
+    if (recoveryRet != TRAFFICFILTER_OK) {
+        return recoveryRet;
     }
 
     int32_t callingUid = IPCSkeleton::GetCallingUid();
@@ -652,10 +667,56 @@ int32_t NetTrafficFilterRedirectManager::DestroyRedirector(const std::string& re
     return DestroyRedirectorInternal(redirectorId, true);
 }
 
+/* Destroy 中段：释放 TPROXY 资源 + 清 iptables + 摘表 + 重建跳转规则。
+ * 锁纪律（udp.md §7.6）：调用方持 manager.mutex_（unique_lock），此处
+ * 解锁执行 ReleaseTproxyResource 后重新加锁做内存收尾。 */
+int32_t NetTrafficFilterRedirectManager::ReleaseAndCleanupRedirectorIo(std::unique_lock<std::mutex>& lock,
+    const std::string& redirectorId, const std::string& bundleName, const std::string& chainName,
+    const std::set<TrafficFilterHookPoint>& usedHookPoints)
+{
+    /* 释放 TPROXY 资源：iptables/ip 不得持 manager.mutex_（udp.md §7.6）。
+     * 此时 redirector 仍在表中（RemoveRedirectorFromDataStructures 在下方），
+     * ReleaseTproxyResource 内部自取 mutex_ 做阶段一，无死锁。 */
+    lock.unlock();
+    (void)ReleaseTproxyResource(redirectorId);
+    lock.lock();
+
+    int32_t cleanupRet = CleanupRedirectorIptablesResources(chainName, usedHookPoints);
+    if (cleanupRet != TRAFFICFILTER_OK) {
+        /* keep the in-memory redirector record so a later retry can find and clean it up again */
+        NETMGR_EXT_LOG_E("Failed to clean up iptables resources, keep redirector %{public}s",
+            redirectorId.c_str());
+        return cleanupRet;
+    }
+
+    RemoveRedirectorFromDataStructures(redirectorId, bundleName);
+    RebuildGlobalJumpRulesAfterDestroy(usedHookPoints);
+    return TRAFFICFILTER_OK;
+}
+
+/* Destroy 尾段：该 uid 最后一个 redirector 销毁后注销 appmgr 观察者
+ * （redirectors_ 检查须持 mutex_，appmgr IPC 在 mutex_/observerMutex_ 外执行） */
+void NetTrafficFilterRedirectManager::CleanupObserverAfterDestroy(int32_t callingUid)
+{
+    if (callingUid == -1) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (HasOtherRedirectorsForUid(callingUid)) {
+            return;
+        }
+    }
+    UnregisterTrafficFilterObserver(callingUid, nullptr);
+    NETMGR_EXT_LOG_I("Cleaned up observer for uid=%{public}d (last redirector destroyed)", callingUid);
+}
+
 int32_t NetTrafficFilterRedirectManager::DestroyRedirectorInternal(const std::string& redirectorId, bool checkCaller)
 {
-    NETMGR_EXT_LOG_I("DestroyRedirectorInternal called: redirectorId=%{public}s, checkCaller=%{public}d",
-        redirectorId.c_str(), static_cast<int32_t>(checkCaller));
+    NETMGR_EXT_LOG_I(
+        "DestroyRedirectorInternal called: redirectorId=%{public}s, checkCaller=%{public}d",
+        redirectorId.c_str(),
+        static_cast<int32_t>(checkCaller));
 
     int32_t callingUid = -1;
     std::string bundleName;
@@ -663,7 +724,7 @@ int32_t NetTrafficFilterRedirectManager::DestroyRedirectorInternal(const std::st
     std::set<TrafficFilterHookPoint> usedHookPoints;
 
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         auto it = redirectors_.find(redirectorId);
         if (it == redirectors_.end()) {
             NETMGR_EXT_LOG_E("Redirector not found: %{public}s", redirectorId.c_str());
@@ -690,25 +751,14 @@ int32_t NetTrafficFilterRedirectManager::DestroyRedirectorInternal(const std::st
             usedHookPoints.insert(static_cast<TrafficFilterHookPoint>(rule.hookPoint_));
         }
 
-        int32_t cleanupRet = CleanupRedirectorIptablesResources(chainName, usedHookPoints);
+        int32_t cleanupRet = ReleaseAndCleanupRedirectorIo(lock, redirectorId, bundleName,
+            chainName, usedHookPoints);
         if (cleanupRet != TRAFFICFILTER_OK) {
-            /* keep the in-memory redirector record so a later retry can find and clean it up again */
-            NETMGR_EXT_LOG_E("Failed to clean up iptables resources, keep redirector %{public}s",
-                redirectorId.c_str());
             return cleanupRet;
         }
-
-        RemoveRedirectorFromDataStructures(redirectorId, bundleName);
-
-        RebuildGlobalJumpRulesAfterDestroy(usedHookPoints);
     }
 
-        if (callingUid != -1 && !HasOtherRedirectorsForUid(callingUid)) {
-            /* unregister the observer registered for this uid (match any);
-             * the helper does the appmgr ipc outside observerMutex_ */
-            UnregisterTrafficFilterObserver(callingUid, nullptr);
-            NETMGR_EXT_LOG_I("Cleaned up observer for uid=%{public}d (last redirector destroyed)", callingUid);
-        }
+    CleanupObserverAfterDestroy(callingUid);
 
     NETMGR_EXT_LOG_I("Redirector destroyed: id=%{public}s, bundleName=%{public}s",
         redirectorId.c_str(), bundleName.c_str());
@@ -739,7 +789,8 @@ int32_t NetTrafficFilterRedirectManager::DestroyRedirectorsByBundleName(const st
     }
     NETMGR_EXT_LOG_I("Destroyed redirectors for bundleName: %{public}s, failCount=%{public}d",
         bundleName.c_str(), failCount);
-    return failCount > 0 ? -1 : TRAFFICFILTER_OK;
+    // 批量清理保持 best-effort 返回约定：单项失败已记录日志，不新增部分失败返回码。
+    return TRAFFICFILTER_OK;
 }
 
 bool NetTrafficFilterRedirectManager::ValidateRuleForAdd(const TrafficFilterRedirectRule& rule)
@@ -780,13 +831,16 @@ bool NetTrafficFilterRedirectManager::ValidateRuleForAdd(const TrafficFilterRedi
         NETMGR_EXT_LOG_E("AddRedirectRule IP family consistency validation failed");
         return false;
     }
-    if (!ValidateProxyFamilyConsistency(rule)) {
-        NETMGR_EXT_LOG_E("AddRedirectRule proxy family consistency validation failed");
-        return false;
-    }
-    if (rule.proxyPort_ == 0) {
-        NETMGR_EXT_LOG_E("AddRedirectRule proxy port validation failed");
-        return false;
+    /* proxyIp/proxyPort 是 TCP DNAT 目标；UDP 走 TPROXY 不改包，不需要填写 */
+    if (rule.protocol_ != NETTRAFFICFILTER_PROTO_UDP) {
+        if (!ValidateProxyFamilyConsistency(rule)) {
+            NETMGR_EXT_LOG_E("AddRedirectRule proxy family consistency validation failed");
+            return false;
+        }
+        if (rule.proxyPort_ == 0) {
+            NETMGR_EXT_LOG_E("AddRedirectRule proxy port validation failed");
+            return false;
+        }
     }
     return true;
 }
@@ -890,6 +944,268 @@ int32_t NetTrafficFilterRedirectManager::ApplyGlobalJumpRules(TrafficFilterHookP
     return TRAFFICFILTER_OK;
 }
 
+/* Add 前置：UDP 规则先确保 TPROXY 资源就绪。
+ * EnsureTproxyResource 自行取 mutex_/ruleMutex_，在 manager.mutex_ 外执行 IPC
+ * （udp.md §7.6），必须在 AddRedirectRule 的 unique_lock 之前调用。 */
+int32_t NetTrafficFilterRedirectManager::EnsureUdpTproxyBeforeAdd(
+    const std::string& redirectorId, const TrafficFilterRedirectRule& rule,
+    TrafficFilterIPFamily& udpFamily)
+{
+    if (rule.protocol_ != NETTRAFFICFILTER_PROTO_UDP) {
+        return TRAFFICFILTER_OK;
+    }
+    udpFamily = DetermineRuleFamily(rule);
+    if (udpFamily == TrafficFilterIPFamily::IP_FAMILY_UNSPEC) {
+        // src/dst 均为 ANY 且未声明 proxy 族时无法确定拦截面：显式拒绝，
+        // 避免静默折叠为 IPv4 只拦一半（与 base TproxySocketOpen 拒绝非法族口径一致）。
+        NETMGR_EXT_LOG_E("EnsureUdpTproxyBeforeAdd: udp rule family unspecified, redirector=%{public}s",
+            redirectorId.c_str());
+        return TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    int32_t ensureRet = EnsureTproxyResource(redirectorId, udpFamily, rule);
+    if (ensureRet != TRAFFICFILTER_OK) {
+        NETMGR_EXT_LOG_E("AddRedirectRule ensure tproxy resource failed: %{public}d", ensureRet);
+        return ensureRet;
+    }
+    return TRAFFICFILTER_OK;
+}
+
+/* UDP 分支 I/O：锁内拼好的命令组在 redirector->ruleMutex_ 内原子下发。
+ * 调用约定：调用方已 unlock manager.mutex_（udp.md §7.6）。
+ * 锁序始终 manager→rule，与 Destroy/Release 一致无死锁。 */
+bool NetTrafficFilterRedirectManager::AppendTproxyRuleIo(
+    const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+    const std::vector<std::string>& chainCmds, const std::vector<std::string>& pauseCmds,
+    const std::vector<std::string>& ruleCmds, TrafficFilterIPFamily udpFamily, bool hasUdpRule)
+{
+    std::lock_guard<ffrt::mutex> ruleLock(redirector->GetRuleMutex());
+    bool chainOk = true;
+    if (!hasUdpRule) {
+        chainOk = (AppendRulesAtomic(chainCmds, udpFamily) == TRAFFICFILTER_OK);
+    }
+    if (chainOk && !pauseCmds.empty()) {
+        (void)AppendRulesAtomic(pauseCmds, udpFamily);
+    }
+    if (chainOk) {
+        chainOk = (AppendRulesAtomic(ruleCmds, udpFamily) == TRAFFICFILTER_OK);
+    }
+    return chainOk;
+}
+
+/* 计算 UDP 主链跳转位置：统计优先级更小且含 UDP 规则的 redirector 个数 + 1。
+ * 不能直接用业务 priority 当 -I 位置：主链现有规则数可能远小于 priority。 */
+uint32_t NetTrafficFilterRedirectManager::CalcUdpJumpPosition(
+    const std::string &redirectorId, uint32_t priority) const
+{
+    uint32_t jumpPosition = 1;
+    for (const auto &otherId : redirectorIdList_) {
+        if (otherId == redirectorId) {
+            continue;
+        }
+        auto otherIt = redirectors_.find(otherId);
+        if (otherIt == redirectors_.end() || otherIt->second == nullptr) {
+            continue;
+        }
+        const auto &other = otherIt->second;
+        if (!other->HasRules() || other->GetPriority() >= priority) {
+            continue;
+        }
+        if (HasUdpRuleInRules(other->GetRules())) {
+            ++jumpPosition;
+        }
+    }
+    return jumpPosition;
+}
+
+/* UDP 分支：iptables/ip 等 I/O 不得持 manager.mutex_（udp.md §7.6）。
+ * 先在锁内完成内存操作并捕获所需值，再解锁、取 redirector->ruleMutex_
+ * 执行 I/O。失败时回滚内存规则并回收 TPROXY 资源。 */
+int32_t NetTrafficFilterRedirectManager::ApplyUdpRuleAfterPrepare(
+    std::unique_lock<std::mutex>& lock,
+    const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+    const std::string& redirectorId, const TrafficFilterRedirectRule& rule,
+    const std::string& chainName, bool hasUdpRule,
+    const std::vector<TrafficFilterRedirectRule>& oldRules, TrafficFilterIPFamily udpFamily)
+{
+    const TproxyResource res = redirector->GetTproxyResource();
+    const bool wasPaused = redirector->IsPaused();
+    const bool shouldPause = wasPaused || !isGloballyEnabled_.load();
+
+    /* 1) 首次 UDP 规则：建双链 + 挂链（锁内拼命令，锁外执行） */
+    std::vector<std::string> chainCmds;
+    if (!hasUdpRule) {
+        NetTrafficFilterIptablesCommandBuilder::BuildTproxyChainCreateCommands(chainName, res, chainCmds);
+        /* 挂链位置见 CalcUdpJumpPosition：按「已有 UDP 规则链中优先级更小的
+         * 个数 + 1」计算紧凑位置，与 TCP 全局跳转的优先级排序语义保持一致。 */
+        NetTrafficFilterIptablesCommandBuilder::BuildTproxyJumpCommands(
+            chainName, CalcUdpJumpPosition(redirectorId, redirector->GetPriority()), chainCmds);
+    }
+
+    /* 2) 规则命令（锁内拼命令） */
+    std::vector<std::string> ruleCmds;
+    NetTrafficFilterIptablesCommandBuilder::BuildTproxyRuleCommands(
+        rule, res, chainName, static_cast<uint32_t>(redirector->GetCallingUid()), ruleCmds);
+
+    /* 3) 暂停标记命令 */
+    std::vector<std::string> pauseCmds;
+    if (shouldPause && (!hasUdpRule || !wasPaused)) {
+        BuildTproxyPauseReturnCommands(chainName, true, pauseCmds);
+    }
+
+    /* 释放 manager.mutex_，I/O 在 ruleMutex_ 内执行 */
+    lock.unlock();
+    bool chainOk = AppendTproxyRuleIo(redirector, chainCmds, pauseCmds, ruleCmds, udpFamily, hasUdpRule);
+    if (!chainOk) {
+        NETMGR_EXT_LOG_E("AddRedirectRule tproxy chain/rule failed");
+        {
+            std::lock_guard<ffrt::mutex> ruleLock(redirector->GetRuleMutex());
+            redirector->RestoreRules(oldRules);
+        }
+        if (!hasUdpRule) {
+            /* ReleaseTproxyResource 内部自取 manager.mutex_ 与 ruleMutex_，需先释放 ruleLock */
+            (void)ReleaseTproxyResource(redirectorId);
+        }
+        return -1;
+    }
+    if (shouldPause) {
+        redirector->SetPaused(true);
+    }
+    NetFirewallHisysEvent::SendTproxyRuleAddReport(redirectorId, redirector->GetCallingUid(),
+        static_cast<uint8_t>(ToKernelFamily(udpFamily)), TRAFFICFILTER_OK);
+    return TRAFFICFILTER_OK;
+}
+
+/* TCP 分支：下发链内规则与全局跳转规则，任一失败均回滚 */
+int32_t NetTrafficFilterRedirectManager::ApplyTcpRuleAfterPrepare(
+    const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+    const std::string& chainName, const std::vector<TrafficFilterRedirectRule>& oldRules,
+    TrafficFilterHookPoint newHookPoint, const std::set<TrafficFilterHookPoint>& affectedHookPoints)
+{
+    if (ApplyRulesToChain(redirector, chainName) != TRAFFICFILTER_OK) {
+        if (RollbackRedirectorRules(redirector, chainName, oldRules, affectedHookPoints) != TRAFFICFILTER_OK) {
+            NETMGR_EXT_LOG_E("Rollback failed after ApplyRulesToChain failure");
+        }
+        return -1;
+    }
+    if (ApplyGlobalJumpRules(newHookPoint) != TRAFFICFILTER_OK) {
+        if (RollbackRedirectorRules(redirector, chainName, oldRules, affectedHookPoints) != TRAFFICFILTER_OK) {
+            NETMGR_EXT_LOG_E("Rollback failed after ApplyGlobalJumpRules failure");
+        }
+        return -1;
+    }
+    return TRAFFICFILTER_OK;
+}
+
+/* 全局开关关闭分支：规则只入内存并置暂停态，不下发 iptables */
+void NetTrafficFilterRedirectManager::HandleGlobalDisabledAfterAdd(
+    const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector)
+{
+    NETMGR_EXT_LOG_I("Global disabled, rules added internally but not applied to iptables");
+    if (redirector->HasRules() && !redirector->IsPaused()) {
+        redirector->SetPaused(true);
+    }
+}
+
+namespace {
+constexpr uint32_t MAX_MULTI_IP_COUNT = 16;
+constexpr uint32_t MAX_MULTI_PORT_COUNT = 64;
+constexpr size_t SRC_MAC_LEN = 6;
+
+bool IsSameIpAddress(const TrafficFilterIPAddress &lhs, const TrafficFilterIPAddress &rhs)
+{
+    return lhs.family_ == rhs.family_ && memcmp(lhs.addr_, rhs.addr_, sizeof(lhs.addr_)) == 0;
+}
+
+bool IsSameIpMatch(const TrafficFilterIPMatch &lhs, const TrafficFilterIPMatch &rhs)
+{
+    if (lhs.type_ != rhs.type_ || lhs.invert_ != rhs.invert_) {
+        return false;
+    }
+    switch (lhs.type_) {
+        case static_cast<int32_t>(TrafficFilterIPMatchType::IP_MATCH_ANY):
+            return true;
+        case static_cast<int32_t>(TrafficFilterIPMatchType::IP_MATCH_SINGLE):
+            return IsSameIpAddress(lhs.single_, rhs.single_);
+        case static_cast<int32_t>(TrafficFilterIPMatchType::IP_MATCH_CIDR):
+            return lhs.cidr_.prefixLen_ == rhs.cidr_.prefixLen_ &&
+                IsSameIpAddress(lhs.cidr_.base_, rhs.cidr_.base_);
+        case static_cast<int32_t>(TrafficFilterIPMatchType::IP_MATCH_RANGE):
+            return IsSameIpAddress(lhs.range_.start_, rhs.range_.start_) &&
+                IsSameIpAddress(lhs.range_.end_, rhs.range_.end_);
+        case static_cast<int32_t>(TrafficFilterIPMatchType::IP_MATCH_MULTI): {
+            if (lhs.multi_.ipCount_ != rhs.multi_.ipCount_) {
+                return false;
+            }
+            for (uint32_t i = 0; i < lhs.multi_.ipCount_ && i < MAX_MULTI_IP_COUNT; ++i) {
+                if (!IsSameIpAddress(lhs.multi_.ips_[i], rhs.multi_.ips_[i])) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+bool IsSamePortMatch(const TrafficFilterPortMatch &lhs, const TrafficFilterPortMatch &rhs)
+{
+    if (lhs.type_ != rhs.type_ || lhs.invert_ != rhs.invert_) {
+        return false;
+    }
+    switch (lhs.type_) {
+        case static_cast<int32_t>(TrafficFilterPortMatchType::PORT_MATCH_ANY):
+            return true;
+        case static_cast<int32_t>(TrafficFilterPortMatchType::PORT_MATCH_SINGLE):
+            return lhs.single_ == rhs.single_;
+        case static_cast<int32_t>(TrafficFilterPortMatchType::PORT_MATCH_RANGE):
+            return lhs.range_.startPort_ == rhs.range_.startPort_ &&
+                lhs.range_.endPort_ == rhs.range_.endPort_;
+        case static_cast<int32_t>(TrafficFilterPortMatchType::PORT_MATCH_MULTI): {
+            if (lhs.multi_.portCount_ != rhs.multi_.portCount_) {
+                return false;
+            }
+            for (uint32_t i = 0; i < lhs.multi_.portCount_ && i < MAX_MULTI_PORT_COUNT; ++i) {
+                if (lhs.multi_.ports_[i] != rhs.multi_.ports_[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+bool IsSameInterfaceMatch(const TrafficFilterInterfaceMatch &lhs, const TrafficFilterInterfaceMatch &rhs)
+{
+    return lhs.enabled_ == rhs.enabled_ && lhs.invert_ == rhs.invert_ &&
+        lhs.isPrefix_ == rhs.isPrefix_ && lhs.ifName_ == rhs.ifName_;
+}
+
+bool IsSameRedirectRule(const TrafficFilterRedirectRule &lhs, const TrafficFilterRedirectRule &rhs)
+{
+    if (lhs.priority_ != rhs.priority_ || lhs.hookPoint_ != rhs.hookPoint_ ||
+        lhs.protocol_ != rhs.protocol_ || lhs.uidStart_ != rhs.uidStart_ ||
+        lhs.uidEnd_ != rhs.uidEnd_ || lhs.proxyPort_ != rhs.proxyPort_ ||
+        lhs.tproxyLocalPort_ != rhs.tproxyLocalPort_ || lhs.tproxyMark_ != rhs.tproxyMark_ ||
+        lhs.tproxyTableId_ != rhs.tproxyTableId_ || lhs.srcMacEnabled_ != rhs.srcMacEnabled_) {
+        return false;
+    }
+    if (!IsSameIpAddress(lhs.proxyIp_, rhs.proxyIp_) || !IsSameIpMatch(lhs.srcIp_, rhs.srcIp_) ||
+        !IsSamePortMatch(lhs.srcPort_, rhs.srcPort_) || !IsSameIpMatch(lhs.dstIp_, rhs.dstIp_) ||
+        !IsSamePortMatch(lhs.dstPort_, rhs.dstPort_) ||
+        !IsSameInterfaceMatch(lhs.inInterface_, rhs.inInterface_) ||
+        !IsSameInterfaceMatch(lhs.outInterface_, rhs.outInterface_)) {
+        return false;
+    }
+    if (lhs.srcMacEnabled_ && memcmp(lhs.srcMac_, rhs.srcMac_, SRC_MAC_LEN) != 0) {
+        return false;
+    }
+    return true;
+}
+} // namespace
+
 int32_t NetTrafficFilterRedirectManager::AddRedirectRule(const std::string& redirectorId,
     const TrafficFilterRedirectRule* rule)
 {
@@ -897,56 +1213,110 @@ int32_t NetTrafficFilterRedirectManager::AddRedirectRule(const std::string& redi
         NETMGR_EXT_LOG_E("AddRedirectRule failed: rule is null");
         return TRAFFICFILTER_ERROR_INVALID_PARAM;
     }
-    if (!ValidateRuleForAdd(*rule)) {
+    /* 对外入参为 0（自动分配）或 1~255 逻辑编号，在规则校验、去重、入库之前
+     * 统一归一化为内部 raw mark/tableId，后续全链路只使用 raw。 */
+    TrafficFilterRedirectRule normalized = *rule;
+    if (normalized.protocol_ == NETTRAFFICFILTER_PROTO_UDP &&
+        !TproxyResourceAllocator::NormalizeRequestedIds(normalized.tproxyMark_, normalized.tproxyTableId_)) {
+        NETMGR_EXT_LOG_E("AddRedirectRule failed: invalid tproxyMark=%{public}u tproxyTableId=%{public}u",
+            normalized.tproxyMark_, normalized.tproxyTableId_);
         return TRAFFICFILTER_ERROR_INVALID_PARAM;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
+    if (!ValidateRuleForAdd(normalized)) {
+        return TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    int32_t recoveryRet = EnsureSa8300TproxyRecovery();
+    if (recoveryRet != TRAFFICFILTER_OK) {
+        return recoveryRet;
+    }
+
+    RedirectRuleAddContext ctx;
+    int32_t ensureRet = EnsureUdpTproxyBeforeAdd(redirectorId, normalized, ctx.udpFamily);
+    if (ensureRet != TRAFFICFILTER_OK) {
+        return ensureRet;
+    }
+
+    std::unique_lock<std::mutex> lock(mutex_);
+    std::shared_ptr<NetTrafficFilterRedirectorContext> redirector;
+    int32_t prepareRet = PrepareRedirectRuleAdd(redirectorId, normalized, redirector, ctx);
+    if (prepareRet != TRAFFICFILTER_OK) {
+        return prepareRet;
+    }
+    return DispatchRedirectRuleAfterAdd(lock, redirector, redirectorId, normalized, ctx);
+}
+
+/* 持锁阶段：定位 redirector、快照旧规则并按优先级插入（调用方需持 mutex_） */
+int32_t NetTrafficFilterRedirectManager::PrepareRedirectRuleAdd(const std::string& redirectorId,
+    const TrafficFilterRedirectRule& rule,
+    std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector, RedirectRuleAddContext& ctx)
+{
     auto it = redirectors_.find(redirectorId);
     if (it == redirectors_.end()) {
         NETMGR_EXT_LOG_E("AddRedirectRule redirector not found: %{public}s", redirectorId.c_str());
         return TRAFFICFILTER_ERROR_NOT_FOUND;
     }
-    auto& redirector = it->second;
-    std::string chainName = NetTrafficFilterIptablesCommandBuilder::GenerateChainName(
+    redirector = it->second;
+    ctx.chainName = NetTrafficFilterIptablesCommandBuilder::GenerateChainName(
         redirector->GetCallingUid(), redirector->GetGroupId());
-    TrafficFilterHookPoint newHookPoint = static_cast<TrafficFilterHookPoint>(rule->hookPoint_);
-    std::vector<TrafficFilterRedirectRule> oldRules = redirector->GetRules();
-    std::set<TrafficFilterHookPoint> oldHookPoints = redirector->GetUsedHookPoints();
-    std::set<TrafficFilterHookPoint> affectedHookPoints = oldHookPoints;
-    affectedHookPoints.insert(newHookPoint);
-    int32_t addRet = redirector->AddRuleWithPriority(*rule);
-    if (addRet != TRAFFICFILTER_OK) {
+    ctx.newHookPoint = static_cast<TrafficFilterHookPoint>(rule.hookPoint_);
+    ctx.oldRules = redirector->GetRules();
+    for (const auto &oldRule : ctx.oldRules) {
+        if (IsSameRedirectRule(oldRule, rule)) {
+            NETMGR_EXT_LOG_E("AddRedirectRule failed: duplicate rule, redirector %{public}s",
+                redirectorId.c_str());
+            return TRAFFICFILTER_ERROR_INVALID_PARAM;
+        }
+    }
+    ctx.hasUdpRule = HasUdpRuleInRules(ctx.oldRules);
+    ctx.affectedHookPoints = redirector->GetUsedHookPoints();
+    ctx.affectedHookPoints.insert(ctx.newHookPoint);
+    if (redirector->AddRuleWithPriority(rule) != TRAFFICFILTER_OK) {
         NETMGR_EXT_LOG_E("AddRedirectRule failed to add rule with priority");
-        redirector->RestoreRules(oldRules);
+        redirector->RestoreRules(ctx.oldRules);
         return TRAFFICFILTER_ERROR_INVALID_PARAM;
     }
-    if (isGloballyEnabled_.load()) {
-        if (ApplyRulesToChain(redirector, chainName) != TRAFFICFILTER_OK) {
-            if (RollbackRedirectorRules(redirector, chainName, oldRules, affectedHookPoints) != TRAFFICFILTER_OK) {
-                NETMGR_EXT_LOG_E("Rollback failed after ApplyRulesToChain failure");
-            }
-            return -1;
-        }
-        if (ApplyGlobalJumpRules(newHookPoint) != TRAFFICFILTER_OK) {
-            if (RollbackRedirectorRules(redirector, chainName, oldRules, affectedHookPoints) != TRAFFICFILTER_OK) {
-                NETMGR_EXT_LOG_E("Rollback failed after ApplyGlobalJumpRules failure");
-            }
-            return -1;
-        }
-    } else {
-        NETMGR_EXT_LOG_I("Global disabled, rules added internally but not applied to iptables");
-        if (redirector->HasRules() && !redirector->IsPaused()) {
-            redirector->SetPaused(true);
-        }
+    return TRAFFICFILTER_OK;
+}
+
+/* 收尾阶段：按协议与全局开关分发到 UDP/TCP 下发或仅入内存 */
+int32_t NetTrafficFilterRedirectManager::DispatchRedirectRuleAfterAdd(std::unique_lock<std::mutex>& lock,
+    const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+    const std::string& redirectorId, const TrafficFilterRedirectRule& rule,
+    const RedirectRuleAddContext& ctx)
+{
+    if (rule.protocol_ == NETTRAFFICFILTER_PROTO_UDP) {
+        return ApplyUdpRuleAfterPrepare(lock, redirector, redirectorId, rule, ctx.chainName,
+            ctx.hasUdpRule, ctx.oldRules, ctx.udpFamily);
     }
+    if (isGloballyEnabled_.load()) {
+        return ApplyTcpRuleAfterPrepare(redirector, ctx.chainName, ctx.oldRules, ctx.newHookPoint,
+            ctx.affectedHookPoints);
+    }
+    HandleGlobalDisabledAfterAdd(redirector);
     NETMGR_EXT_LOG_I("Redirect rule added successfully");
     return TRAFFICFILTER_OK;
+}
+
+/* 按链删除各 hookPoint 上的跳转规则（Clear/Pause 共用；规则不存在仅记日志） */
+void NetTrafficFilterRedirectManager::RemoveJumpRulesForChain(const std::string& chainName,
+    const std::set<TrafficFilterHookPoint>& usedHookPoints)
+{
+    for (auto hookPoint : usedHookPoints) {
+        std::string hookPointName = NetTrafficFilterIptablesCommandBuilder::GetHookPointName(hookPoint);
+        std::string jumpCmd = NetTrafficFilterIptablesCommandBuilder::BuildDeleteJumpCommand(
+            hookPointName, chainName);
+        if (NetTrafficFilterIptablesCommandBuilder::ExecuteIptablesCommand(
+            jumpCmd, TrafficFilterIPFamily::IP_FAMILY_V4V6) != TRAFFICFILTER_OK) {
+            NETMGR_EXT_LOG_I("Jump rule not found for hook point %{public}d",
+                static_cast<int32_t>(hookPoint));
+        }
+    }
 }
 
 int32_t NetTrafficFilterRedirectManager::ClearRedirectRule(const std::string& redirectorId)
 {
     NETMGR_EXT_LOG_I("ClearRedirectRule called: redirectorId=%{public}s", redirectorId.c_str());
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
 
     auto it = redirectors_.find(redirectorId);
     if (it == redirectors_.end()) {
@@ -968,16 +1338,7 @@ int32_t NetTrafficFilterRedirectManager::ClearRedirectRule(const std::string& re
 
     NETMGR_EXT_LOG_I("Removing jump rules for hookPoints");
     std::set<TrafficFilterHookPoint> usedHookPoints = redirector->GetUsedHookPoints();
-    for (auto hookPoint : usedHookPoints) {
-        std::string hookPointName = NetTrafficFilterIptablesCommandBuilder::GetHookPointName(hookPoint);
-        std::string jumpCmd = NetTrafficFilterIptablesCommandBuilder::BuildDeleteJumpCommand(
-            hookPointName, chainName);
-        if (NetTrafficFilterIptablesCommandBuilder::ExecuteIptablesCommand(
-            jumpCmd, TrafficFilterIPFamily::IP_FAMILY_V4V6) != TRAFFICFILTER_OK) {
-            NETMGR_EXT_LOG_I("Jump rule not found for hook point %{public}d",
-                static_cast<int32_t>(hookPoint));
-        }
-    }
+    RemoveJumpRulesForChain(chainName, usedHookPoints);
 
     std::string clearChainCmd = NetTrafficFilterIptablesCommandBuilder::BuildFlushChainCommand(chainName);
     NETMGR_EXT_LOG_I("Flushing chain for clear rules: %{public}s", chainName.c_str());
@@ -991,14 +1352,42 @@ int32_t NetTrafficFilterRedirectManager::ClearRedirectRule(const std::string& re
     if (redirector->ClearRules() != TRAFFICFILTER_OK) {
         NETMGR_EXT_LOG_W("Failed to clear rules from internal storage");
     }
+    int32_t clearUid = redirector->GetCallingUid();
+    /* 释放 TPROXY 资源：iptables/ip 不得持 manager.mutex_（udp.md §7.6） */
+    lock.unlock();
+    (void)ReleaseTproxyResource(redirectorId);
+    lock.lock();
+    NetFirewallHisysEvent::SendTproxyRuleClearReport(redirectorId, clearUid, TRAFFICFILTER_OK);
     NETMGR_EXT_LOG_I("Cleared all rules from redirector: %{public}s", redirectorId.c_str());
     return TRAFFICFILTER_OK;
+}
+
+/* UDP 暂停/恢复标记 I/O：移出 manager.mutex_ 执行（udp.md §7.6）。
+ * pause=true 在 _PRE/_OUT 链头插 -j RETURN 暂停标记，false 删除标记恢复。
+ * 调用约定：调用方持 manager.mutex_（unique_lock），本函数解锁执行后重新加锁。 */
+void NetTrafficFilterRedirectManager::SetTproxyPauseMarkerIoOut(std::unique_lock<std::mutex>& lock,
+    const std::shared_ptr<NetTrafficFilterRedirectorContext>& redirector,
+    const std::string& chainName, bool pause)
+{
+    const TproxyResource res = redirector->GetTproxyResource();
+    if (!res.valid) {
+        return;
+    }
+    std::vector<std::string> pauseCmds;
+    BuildTproxyPauseReturnCommands(chainName, pause, pauseCmds);
+    const TrafficFilterIPFamily udpFamily = ToInternalFamily(static_cast<int32_t>(res.family));
+    lock.unlock();
+    {
+        std::lock_guard<ffrt::mutex> ruleLock(redirector->GetRuleMutex());
+        (void)AppendRulesAtomic(pauseCmds, udpFamily);
+    }
+    lock.lock();
 }
 
 int32_t NetTrafficFilterRedirectManager::PauseAllRedirectors()
 {
     NETMGR_EXT_LOG_I("PauseAllRedirectors called");
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
     if (redirectors_.empty()) {
         NETMGR_EXT_LOG_I("No redirectors to pause");
         return TRAFFICFILTER_OK;
@@ -1020,17 +1409,9 @@ int32_t NetTrafficFilterRedirectManager::PauseAllRedirectors()
             redirector->GetCallingUid(), redirector->GetGroupId());
 
         auto usedHookPoints = redirector->GetUsedHookPoints();
-        for (auto hookPoint : usedHookPoints) {
-            std::string hookPointName = NetTrafficFilterIptablesCommandBuilder::GetHookPointName(hookPoint);
-            std::string jumpCmd = NetTrafficFilterIptablesCommandBuilder::BuildDeleteJumpCommand(
-                hookPointName, chainName);
-            if (NetTrafficFilterIptablesCommandBuilder::ExecuteIptablesCommand(
-                jumpCmd, TrafficFilterIPFamily::IP_FAMILY_V4V6) != TRAFFICFILTER_OK) {
-                NETMGR_EXT_LOG_I("Jump rule not found for hook point %{public}d",
-                    static_cast<int32_t>(hookPoint));
-            }
-        }
+        RemoveJumpRulesForChain(chainName, usedHookPoints);
 
+        SetTproxyPauseMarkerIoOut(lock, redirector, chainName, true);
         redirector->SetPaused(true);
     }
 
@@ -1041,11 +1422,47 @@ int32_t NetTrafficFilterRedirectManager::PauseAllRedirectors()
 int32_t NetTrafficFilterRedirectManager::ResumeAllRedirectors()
 {
     NETMGR_EXT_LOG_I("ResumeAllRedirectors called");
-    std::lock_guard<std::mutex> lock(mutex_);
-    return ResumeAllRedirectorsLocked();
+    std::unique_lock<std::mutex> lock(mutex_);
+    return ResumeAllRedirectorsLocked(lock);
 }
 
-int32_t NetTrafficFilterRedirectManager::ResumeAllRedirectorsLocked()
+/* 收集需要重排全局跳转规则的 hookPoint（有规则且未暂停的 redirector） */
+std::set<TrafficFilterHookPoint> NetTrafficFilterRedirectManager::CollectHookPointsToReorder()
+{
+    std::set<TrafficFilterHookPoint> hookPointsToReorder;
+    for (const auto& [redirectorId, redirector] : redirectors_) {
+        if (redirector == nullptr) {
+            continue;
+        }
+        if (redirector->HasRules() && !redirector->IsPaused()) {
+            auto usedHookPoints = redirector->GetUsedHookPoints();
+            hookPointsToReorder.insert(usedHookPoints.begin(), usedHookPoints.end());
+        }
+    }
+    return hookPointsToReorder;
+}
+
+/* 双栈重排全局跳转规则（v4/v6 独立执行，失败返回 -1） */
+int32_t NetTrafficFilterRedirectManager::UpdateGlobalJumpRulesBothFamilies(TrafficFilterHookPoint hookPoint)
+{
+    int32_t retV4 = UpdateGlobalJumpRules(hookPoint, TrafficFilterIPFamily::IP_FAMILY_V4);
+    if (retV4 != TRAFFICFILTER_OK) {
+        NETMGR_EXT_LOG_E("Failed to update IPv4 jump rules for hook point %{public}d",
+            static_cast<int32_t>(hookPoint));
+        return -1;
+    }
+    int32_t retV6 = UpdateGlobalJumpRules(hookPoint, TrafficFilterIPFamily::IP_FAMILY_V6);
+    if (retV6 != TRAFFICFILTER_OK) {
+        NETMGR_EXT_LOG_E("Failed to update IPv6 jump rules for hook point %{public}d",
+            static_cast<int32_t>(hookPoint));
+        return -1;
+    }
+    return TRAFFICFILTER_OK;
+}
+
+/* 调用约定：调用方持 manager.mutex_ 并传入该 unique_lock；UDP 恢复标记 I/O
+ * 在本函数内解锁执行（udp.md §7.6），完成后重新加锁 */
+int32_t NetTrafficFilterRedirectManager::ResumeAllRedirectorsLocked(std::unique_lock<std::mutex>& lock)
 {
     if (redirectors_.empty()) {
         NETMGR_EXT_LOG_I("No redirectors to resume");
@@ -1061,33 +1478,15 @@ int32_t NetTrafficFilterRedirectManager::ResumeAllRedirectorsLocked()
             continue;
         }
 
+        std::string chainName = NetTrafficFilterIptablesCommandBuilder::GenerateChainName(
+            redirector->GetCallingUid(), redirector->GetGroupId());
+        SetTproxyPauseMarkerIoOut(lock, redirector, chainName, false);
         redirector->SetPaused(false);
     }
 
-    std::set<TrafficFilterHookPoint> hookPointsToReorder;
-    for (const auto& [redirectorId, redirector] : redirectors_) {
-        if (redirector == nullptr) {
-            continue;
-        }
-        if (redirector->HasRules() && !redirector->IsPaused()) {
-            auto usedHookPoints = redirector->GetUsedHookPoints();
-            for (auto hookPoint : usedHookPoints) {
-                hookPointsToReorder.insert(hookPoint);
-            }
-        }
-    }
-
+    std::set<TrafficFilterHookPoint> hookPointsToReorder = CollectHookPointsToReorder();
     for (auto hookPoint : hookPointsToReorder) {
-        int32_t retV4 = UpdateGlobalJumpRules(hookPoint, TrafficFilterIPFamily::IP_FAMILY_V4);
-        if (retV4 != TRAFFICFILTER_OK) {
-            NETMGR_EXT_LOG_E("Failed to update IPv4 jump rules for hook point %{public}d",
-                static_cast<int32_t>(hookPoint));
-            return -1;
-        }
-        int32_t retV6 = UpdateGlobalJumpRules(hookPoint, TrafficFilterIPFamily::IP_FAMILY_V6);
-        if (retV6 != TRAFFICFILTER_OK) {
-            NETMGR_EXT_LOG_E("Failed to update IPv6 jump rules for hook point %{public}d",
-                static_cast<int32_t>(hookPoint));
+        if (UpdateGlobalJumpRulesBothFamilies(hookPoint) != TRAFFICFILTER_OK) {
             return -1;
         }
     }
@@ -1194,7 +1593,11 @@ bool NetTrafficFilterRedirectManager::ValidateRedirectRuleFields(
         rule.priority_ > NETTRAFFICFILTER_MAX_PRIORITY) {
         return false;
     }
-    if (rule.protocol_ != NETTRAFFICFILTER_PROTO_TCP) {
+    if (rule.protocol_ == NETTRAFFICFILTER_PROTO_UDP) {
+        if (!ValidateUdpRuleConstraints(rule)) {
+            return false;
+        }
+    } else if (rule.protocol_ != NETTRAFFICFILTER_PROTO_TCP) {
         return false;
     }
     if (rule.hookPoint_ != static_cast<int32_t>(TrafficFilterHookPoint::HOOK_PREROUTING) &&
@@ -1229,7 +1632,7 @@ void NetTrafficFilterRedirectManager::HandleTrafficFilterObserverRegistration(
     }
     std::vector<std::string> list = {bundleName, bundleName + ":trafficfilter"};
     sptr<TrafficFilterHapObserver> observer =
-        new TrafficFilterHapObserver(*this, bundleName, uid);
+        new TrafficFilterHapObserver(weak_from_this(), bundleName, uid);
     int32_t ret = Singleton<AppExecFwk::AppMgrClient>::GetInstance()
         .RegisterApplicationStateObserver(observer, list);
     if (ret != ERR_OK) {
@@ -1345,8 +1748,13 @@ void NetTrafficFilterRedirectManager::TrafficFilterHapObserver::OnProcessDied(
         return;
     }
 
-    redirectManager_.CleanupRedirectorsByBundleName(bundleName_, processData.uid, processData.pid);
-    redirectManager_.UnregisterTrafficFilterObserver(processData.uid, this);
+    std::shared_ptr<NetTrafficFilterRedirectManager> manager = redirectManager_.lock();
+    if (manager == nullptr) {
+        NETMGR_EXT_LOG_W("OnProcessDied: redirect manager has been destroyed, ignore callback");
+        return;
+    }
+    manager->CleanupRedirectorsByBundleName(bundleName_, processData.uid, processData.pid);
+    manager->UnregisterTrafficFilterObserver(processData.uid, this);
 }
 
 int32_t NetTrafficFilterRedirectManager::GlobalEnableTrafficFilter()
@@ -1357,7 +1765,9 @@ int32_t NetTrafficFilterRedirectManager::GlobalEnableTrafficFilter()
         NETMGR_EXT_LOG_I("Global traffic filter already enabled");
         return TRAFFICFILTER_OK;
     }
-    int32_t ret = ResumeAllRedirectorsLocked();
+    /* ResumeAllRedirectorsLocked 契约为调用方持锁（函数内解锁做 UDP 恢复 I/O） */
+    std::unique_lock<std::mutex> lock(mutex_);
+    int32_t ret = ResumeAllRedirectorsLocked(lock);
     if (ret != TRAFFICFILTER_OK) {
         isGloballyEnabled_.store(false);
         NETMGR_EXT_LOG_E("GlobalEnableTrafficFilter failed to resume redirectors, ret: %{public}d", ret);
@@ -1451,5 +1861,91 @@ bool NetTrafficFilterRedirectManager::MatchUdpConnection(const UdpNetPortStatesI
         (dstPort == 0 || udpInfo.udpLocalPort_ == dstPort);
     return srcMatch || dstMatch;
 }
+
+/**
+ * 生成一条 iptables 命令的逆操作（回滚用）：
+ *   -A 链 ...        → -D 链 ...      （删除已追加的规则）
+ *   -I 链 pos -j 子链 → -D 链 -j 子链 （删除已插入的挂链，pos 不参与匹配）
+ *   -N 链            → -X 链          （删除已创建的空链）
+ * 其他形态返回空串（不参与回滚）。
+ */
+static std::string MakeRollbackCommand(const std::string &cmd)
+{
+    size_t pos = cmd.find(" -A ");
+    if (pos != std::string::npos) {
+        std::string del = cmd;
+        del.replace(pos, IPTABLES_OP_LEN, " -D ");
+        return del;
+    }
+    pos = cmd.find(" -I ");
+    if (pos != std::string::npos) {
+        // "-t mangle -I PREROUTING 3 -j X_PRE" → "-t mangle -D PREROUTING -j X_PRE"
+        size_t jpos = cmd.find(" -j ", pos);
+        size_t chainStart = pos + IPTABLES_OP_LEN;
+        size_t chainEnd = cmd.find(' ', chainStart);
+        if (jpos == std::string::npos || chainEnd == std::string::npos || chainEnd == chainStart) {
+            return "";
+        }
+        std::string head = cmd.substr(0, pos);
+        std::string chainName = cmd.substr(chainStart, chainEnd - chainStart);
+        std::string jump = cmd.substr(jpos);
+        return head + " -D " + chainName + jump;
+    }
+    pos = cmd.find(" -N ");
+    if (pos != std::string::npos) {
+        std::string del = cmd;
+        del.replace(pos, IPTABLES_OP_LEN, " -X ");
+        return del;
+    }
+    return "";
+}
+
+/** 回滚已成功执行的命令（逆序；单条回滚失败不阻断后续，尽力恢复） */
+static void RollbackAppliedCommands(const std::vector<std::string> &applied,
+                                    TrafficFilterIPFamily family)
+{
+    for (auto rit = applied.rbegin(); rit != applied.rend(); ++rit) {
+        std::string delCmd = MakeRollbackCommand(*rit);
+        if (delCmd.empty()) {
+            continue;
+        }
+        (void)NetTrafficFilterIptablesCommandBuilder::ExecuteIptablesCommand(delCmd, family);
+    }
+}
+
+/**
+ * 规则入链（原子化改造后的实现，替换存量 AppendRedirectRulesToChain :831）。
+ *
+ * 原实现"失败 continue 继续下一条"会留半套规则（PRE 加了 OUT 没加 →
+ * 收发不对称；owner 排除没加成 → SA 自拦死循环）。
+ * 改造：全有或全无——任一命令失败，按回滚栈逆序撤销，整体失败。
+ *
+ * 锁纪律（udp.md §7.6）：本函数执行 iptables（I/O），调用方必须在
+ *   redirector->ruleMutex_ 内调用，且不得持 manager.mutex_。
+ *   原 "Locked" 后缀指 manager.mutex_，已移除；现由 ruleMutex_ 保护。
+ *
+ * @param cmds   由 builder 一次生成的完整命令组（UDP 一条规则可能对应多条：
+ *               _OUT 打标；或 _PRE 外部规则）
+ * @param family 内部枚举域（TrafficFilterIPFamily，类型化传参，
+ *               禁止裸 uint8_t 跨域透传）
+ */
+int32_t NetTrafficFilterRedirectManager::AppendRulesAtomic(
+    const std::vector<std::string> &cmds, TrafficFilterIPFamily family)
+{
+    std::vector<std::string> rollbackStack;
+    for (const auto &cmd : cmds) {
+        int32_t ret = NetTrafficFilterIptablesCommandBuilder::ExecuteIptablesCommand(
+            cmd, family);
+        if (ret != TRAFFICFILTER_OK) {
+            NETMGR_EXT_LOG_E("append failed, rollback %{public}zu cmds, ret=%{public}d",
+                             rollbackStack.size(), ret);
+            RollbackAppliedCommands(rollbackStack, family);
+            return OH_TRAFFICFILTER_ERROR_TPROXY_ERROR;
+        }
+        rollbackStack.push_back(cmd);
+    }
+    return TRAFFICFILTER_OK;
+}
+
 } // namespace NetManagerStandard
 } // namespace OHOS

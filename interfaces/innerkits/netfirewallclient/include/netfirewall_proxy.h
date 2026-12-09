@@ -66,6 +66,7 @@ public:
         const sptr<TrafficFilterConfig>& config, std::string& packetControllerId, int32_t& fd) override;
     int32_t DestroyPacketController(const std::string& packetControllerId) override;
     int32_t SendVerdict(int32_t queueNum, uint32_t packetId, uint32_t verdict, uint32_t mark) override;
+    int32_t GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd) override;
     explicit NetFirewallProxy(const sptr<IRemoteObject> &impl) : IRemoteProxy<INetFirewallService>(impl) {}
     ~NetFirewallProxy() = default;
 

@@ -834,5 +834,15 @@ int32_t NetFirewallService::SendVerdict(int32_t queueNum, uint32_t packetId, uin
     int32_t ret = NetsysController::GetInstance().NfqPktVerdictMark(info.nfqHandle, info.qh, packetId, verdict, mark);
     return ret;
 }
+
+int32_t NetFirewallService::GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd)
+{
+    NETMGR_EXT_LOG_I("GetTproxyFd: redirectorId=%{public}s uid=%{public}d", redirectorId.c_str(), callingUid);
+    int32_t ret = NetTrafficFilterRedirectManager::GetInstance().GetTproxyFd(redirectorId, callingUid, fd);
+    if (ret != FIREWALL_SUCCESS) {
+        NETMGR_EXT_LOG_E("GetTproxyFd failed, ret: %{public}d", ret);
+    }
+    return ret;
+}
 } // namespace NetManagerStandard
 } // namespace OHOS
