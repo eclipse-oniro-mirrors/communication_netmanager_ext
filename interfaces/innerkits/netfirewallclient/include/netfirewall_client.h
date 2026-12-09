@@ -80,6 +80,7 @@ public:
     int32_t GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd);
     int32_t AddPacketRule(const std::string& controllerId, const sptr<TrafficFilterPacketRule>& rule);
     int32_t ClearPacketRule(const std::string& controllerId);
+    int32_t SetNetworkWaterMark(const int32_t mark);
 
 private:
     class MonitorPcfirewallServiceDead : public IRemoteObject::DeathRecipient {

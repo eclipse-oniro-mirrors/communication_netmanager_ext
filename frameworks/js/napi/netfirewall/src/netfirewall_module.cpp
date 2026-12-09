@@ -16,8 +16,11 @@
 #include <napi/native_api.h>
 #include <napi/native_common.h>
 
+#include <string>
+
 #include "add_netfirewall_rule_context.h"
 #include "delete_netfirewall_rule_context.h"
+#include "errorcode_convertor.h"
 #include "get_all_intercept_records_context.h"
 #include "get_all_netfirewall_rules_context.h"
 #include "get_netfirewall_rule_context.h"
@@ -25,6 +28,9 @@
 #include "module_template.h"
 #include "napi_utils.h"
 #include "net_firewall_async_work.h"
+#include "net_manager_constants.h"
+#include "netfirewall_client.h"
+#include "netmanager_ext_log.h"
 #include "set_netfirewall_policy_context.h"
 #include "update_netfirewall_rule_context.h"
 
@@ -32,6 +38,8 @@ namespace OHOS {
 namespace NetManagerStandard {
 namespace {
 static constexpr const char *FUNCTION_SET_NET_FIREWALL_POLICY = "setNetFirewallPolicy";
+static constexpr const char *FUNCTION_SET_NETWORK_WATER_MARK = "setNetworkWaterMark";
+static constexpr size_t WATER_MARK_PARAM_COUNT = 1;
 static constexpr const char *FUNCTION_GET_NET_FIREWALL_POLICY = "getNetFirewallPolicy";
 static constexpr const char *FUNCTION_ADD_NET_FIREWALL_RULE = "addNetFirewallRule";
 static constexpr const char *FUNCTION_UPDATE_NET_FIREWALL_RULE = "updateNetFirewallRule";
@@ -60,6 +68,41 @@ napi_value SetNetFirewallPolicy(napi_env env, napi_callback_info info)
 {
     return ModuleTemplate::Interface<SetNetFirewallPolicyContext>(env, info, FUNCTION_SET_NET_FIREWALL_POLICY, nullptr,
         NetFirewallAsyncWork::ExecSetNetFirewallPolicy, NetFirewallAsyncWork::SetNetFirewallPolicyCallback);
+}
+
+static void ThrowWaterMarkError(napi_env env, int32_t errorCode)
+{
+    NetBaseErrorCodeConvertor convertor;
+    int32_t napiCode = errorCode;
+    std::string errorMsg = convertor.ConvertErrorCode(napiCode);
+    (void)napi_throw_business_error(env, napiCode, errorMsg.c_str());
+}
+
+napi_value SetNetworkWaterMark(napi_env env, napi_callback_info info)
+{
+    size_t argc = WATER_MARK_PARAM_COUNT;
+    napi_value argv[WATER_MARK_PARAM_COUNT] = {nullptr};
+    napi_value thisVar = nullptr;
+    if (napi_get_cb_info(env, info, &argc, argv, &thisVar, nullptr) != napi_ok ||
+        argc != WATER_MARK_PARAM_COUNT || NapiUtils::GetValueType(env, argv[0]) != napi_number) {
+        ThrowWaterMarkError(env, FIREWALL_ERR_INVALID_PARAMETER);
+        return NapiUtils::GetUndefined(env);
+    }
+
+    int32_t mark = NapiUtils::GetInt32FromValue(env, argv[0]);
+    if (mark < NETWORK_WATER_MARK_MIN || mark > NETWORK_WATER_MARK_DISABLED) {
+        NETMANAGER_EXT_LOGE("SetNetworkWaterMark invalid mark=%{public}d, expect [0, 8]", mark);
+        ThrowWaterMarkError(env, FIREWALL_ERR_INVALID_PARAMETER);
+        return NapiUtils::GetUndefined(env);
+    }
+    int32_t ret = NetFirewallClient::GetInstance().SetNetworkWaterMark(mark);
+    if (ret != FIREWALL_SUCCESS) {
+        NETMANAGER_EXT_LOGE("SetNetworkWaterMark error, mark=%{public}d, errorCode: %{public}d", mark, ret);
+        ThrowWaterMarkError(env, ret);
+        return NapiUtils::GetUndefined(env);
+    }
+    NETMANAGER_EXT_LOGI("SetNetworkWaterMark success, mark=%{public}d", mark);
+    return NapiUtils::GetUndefined(env);
 }
 
 napi_value GetNetFirewallPolicy(napi_env env, napi_callback_info info)
@@ -112,6 +155,7 @@ void DeclareNetFirewallInterface(napi_env env, napi_value exports)
     NapiUtils::DefineProperties(env, exports,
         {
         DECLARE_NAPI_FUNCTION(FUNCTION_SET_NET_FIREWALL_POLICY, SetNetFirewallPolicy),
+        DECLARE_NAPI_FUNCTION(FUNCTION_SET_NETWORK_WATER_MARK, SetNetworkWaterMark),
         DECLARE_NAPI_FUNCTION(FUNCTION_GET_NET_FIREWALL_POLICY, GetNetFirewallPolicy),
         DECLARE_NAPI_FUNCTION(FUNCTION_ADD_NET_FIREWALL_RULE, AddNetFirewallRule),
         DECLARE_NAPI_FUNCTION(FUNCTION_UPDATE_NET_FIREWALL_RULE, UpdateNetFirewallRule),

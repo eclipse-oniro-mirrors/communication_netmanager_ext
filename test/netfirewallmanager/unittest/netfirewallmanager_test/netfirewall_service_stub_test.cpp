@@ -1170,6 +1170,56 @@ HWTEST_F(NetFirewallServiceStubTest, OnSendVerdictFullParams, TestSize.Level1)
     EXPECT_NE(ret, NETMANAGER_EXT_ERR_READ_DATA_FAIL);
 }
 
+HWTEST_F(NetFirewallServiceStubTest, OnSetNetworkWaterMark001, TestSize.Level1)
+{
+    MessageParcel noPermission;
+    ASSERT_NE(noPermission.WriteInterfaceToken(NetFirewallStub::GetDescriptor()), false);
+    ASSERT_NE(noPermission.WriteInt32(3), false);
+    int32_t ret = SendRemoteRequest(noPermission, INetFirewallService::SET_NETWORK_WATER_MARK);
+    EXPECT_EQ(ret, FIREWALL_ERR_PERMISSION_DENIED);
+
+    NetManagerExtAccessToken token;
+    MessageParcel noMark;
+    ASSERT_NE(noMark.WriteInterfaceToken(NetFirewallStub::GetDescriptor()), false);
+    ret = SendRemoteRequest(noMark, INetFirewallService::SET_NETWORK_WATER_MARK);
+    EXPECT_EQ(ret, NETMANAGER_EXT_ERR_READ_DATA_FAIL);
+}
+
+HWTEST_F(NetFirewallServiceStubTest, OnSetNetworkWaterMark002, TestSize.Level1)
+{
+    NetManagerExtAccessToken token;
+    MessageParcel data;
+    ASSERT_NE(data.WriteInterfaceToken(NetFirewallStub::GetDescriptor()), false);
+    ASSERT_NE(data.WriteInt32(3), false);
+    int32_t ret = SendRemoteRequest(data, INetFirewallService::SET_NETWORK_WATER_MARK);
+    EXPECT_EQ(ret, FIREWALL_SUCCESS);
+}
+
+HWTEST_F(NetFirewallServiceStubTest, OnSetNetworkWaterMark003, TestSize.Level1)
+{
+    NetManagerExtAccessToken token;
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_NE(data.WriteInt32(8), false);
+    int32_t ret = instance_->OnSetNetworkWaterMark(data, reply);
+    EXPECT_EQ(ret, FIREWALL_SUCCESS);
+}
+
+HWTEST_F(NetFirewallServiceStubTest, OnSetNetworkWaterMark004, TestSize.Level1)
+{
+    NetManagerExtAccessToken token;
+    std::shared_ptr<MockNetFirewallServiceStub> mockInstance =
+        std::static_pointer_cast<MockNetFirewallServiceStub>(instance_);
+    ASSERT_NE(mockInstance, nullptr);
+    mockInstance->waterMarkRet_ = FIREWALL_ERR_INVALID_PARAMETER;
+    MessageParcel data;
+    ASSERT_NE(data.WriteInterfaceToken(NetFirewallStub::GetDescriptor()), false);
+    ASSERT_NE(data.WriteInt32(9), false);
+    int32_t ret = SendRemoteRequest(data, INetFirewallService::SET_NETWORK_WATER_MARK);
+    EXPECT_EQ(ret, FIREWALL_ERR_INVALID_PARAMETER);
+    mockInstance->waterMarkRet_ = FIREWALL_SUCCESS;
+}
+
 /**
  * @tc.name: OnGetTproxyFd001
  * @tc.desc: Missing redirectorId is rejected as a read-data failure.

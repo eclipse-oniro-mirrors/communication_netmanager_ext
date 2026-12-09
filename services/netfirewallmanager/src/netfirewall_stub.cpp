@@ -51,6 +51,8 @@ void NetFirewallStub::InitGlobalFilterFuncMap()
         &NetFirewallStub::OnGlobalDisablePacketFilter};
     memberFuncMap_[static_cast<uint32_t>(GET_PACKET_FILTER_GLOBAL_STATUS)] = {PERMISSION_TRAFFIC_FILTER,
         &NetFirewallStub::OnGetPacketFilterGlobalStatus};
+    memberFuncMap_[static_cast<uint32_t>(SET_NETWORK_WATER_MARK)] = {PERMISSION_MANAGE_NET_FIREWALL,
+        &NetFirewallStub::OnSetNetworkWaterMark};
 }
 
 NetFirewallStub::NetFirewallStub()
@@ -656,6 +658,15 @@ int32_t NetFirewallStub::OnSendVerdict(MessageParcel &data, MessageParcel &reply
     }
     int32_t ret = SendVerdict(queueNum, packetId, verdict, mark);
     return ret;
+}
+
+int32_t NetFirewallStub::OnSetNetworkWaterMark(MessageParcel &data, MessageParcel &reply)
+{
+    int32_t mark = 0;
+    if (!data.ReadInt32(mark)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    return SetNetworkWaterMark(mark);
 }
 
 int32_t NetFirewallStub::OnGetTproxyFd(MessageParcel &data, MessageParcel &reply)

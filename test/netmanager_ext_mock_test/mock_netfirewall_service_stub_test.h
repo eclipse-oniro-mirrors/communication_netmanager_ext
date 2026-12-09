@@ -155,6 +155,14 @@ public:
         return 0;
     }
 
+    int32_t SetNetworkWaterMark(const int32_t mark) override
+    {
+        waterMarkMark_ = mark;
+        return waterMarkRet_;
+    }
+
+    int32_t waterMarkRet_ = 0;
+    int32_t waterMarkMark_ = -1;
     int32_t GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd) override
     {
         /* 与真实实现一致：交付 dup 副本，原件仍归 mock 所有，由 fixture TearDown 关闭 */

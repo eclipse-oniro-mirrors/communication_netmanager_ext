@@ -97,6 +97,7 @@ private:
 
     int32_t OnSendVerdict(MessageParcel &data, MessageParcel &reply);
 
+    int32_t OnSetNetworkWaterMark(MessageParcel &data, MessageParcel &reply);
     int32_t OnGetTproxyFd(MessageParcel &data, MessageParcel &reply);
 
 private:

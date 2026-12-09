@@ -396,6 +396,22 @@ int32_t NetFirewallClient::SendVerdict(int32_t queueNum, uint32_t packetId, uint
     return proxy->SendVerdict(queueNum, packetId, verdict, mark);
 }
 
+int32_t NetFirewallClient::SetNetworkWaterMark(const int32_t mark)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("SetNetworkWaterMark proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    int32_t ret = proxy->SetNetworkWaterMark(mark);
+    if (ret != FIREWALL_SUCCESS) {
+        NETMGR_EXT_LOG_E("SetNetworkWaterMark failed, mark=%{public}d, raw ret=%{public}d", mark, ret);
+        return ret;
+    }
+    NETMGR_EXT_LOG_I("SetNetworkWaterMark success, mark=%{public}d", mark);
+    return ret;
+}
+
 int32_t NetFirewallClient::GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd)
 {
     sptr<INetFirewallService> proxy = GetProxy();

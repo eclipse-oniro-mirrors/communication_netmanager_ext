@@ -78,6 +78,7 @@ public:
      * @return Returns 0 success. Otherwise fail
      */
     int32_t SetNetFirewallPolicy(const int32_t userId, const sptr<NetFirewallPolicy> &status) override;
+    int32_t SetNetworkWaterMark(const int32_t mark) override;
 
     /**
      * Query firewall status
@@ -303,11 +304,17 @@ private:
 
     int32_t UpdateTrafficFilterBySpaceType(SpaceType spaceType);
 private:
+    // Re-applies the last accepted watermark after netsysnative restarted.
+    void RestoreNetworkWaterMark();
+
     static std::shared_ptr<ffrt::queue> ffrtServiceHandler_;
     std::atomic<uint64_t> currentSetRuleSecond_ = 0;
     std::atomic<int64_t> lastRulePushResult_ = -1;
     std::atomic<uint64_t> serviceSpendTime_ = 0;
     std::atomic<int32_t> currentUserId_ = 0;
+    // last watermark accepted from the caller, -1 means it was never set. It is re-applied when
+    // netsysnative comes back so the watermark does not silently disappear after a crash.
+    std::atomic<int32_t> lastWaterMark_ = -1;
     std::atomic<ServiceRunningState> state_;
     bool isServicePublished_ = false;
     bool hasSaRemoved_ = false;
