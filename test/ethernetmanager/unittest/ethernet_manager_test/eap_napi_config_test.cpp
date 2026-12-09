@@ -88,7 +88,8 @@ public:
 HWTEST_F(EthEapNapiConfigTest, GetEapErrMsgAllCodesTest001, TestSize.Level1)
 {
     EXPECT_STREQ(GetEapErrMsg(EAP_ERRCODE_PARAMETER_ERROR), "Parameter error");
-    EXPECT_STREQ(GetEapErrMsg(EAP_ERRCODE_PERMISSION_DENIED), "Permission denied");
+    EXPECT_STREQ(GetEapErrMsg(EAP_ERRCODE_PERMISSION_DENIED),
+        "Permission verification failed. The application does not have the permission required to call the API.");
     EXPECT_STREQ(GetEapErrMsg(EAP_ERRCODE_INVALID_NETID), "Invalid netId");
     EXPECT_STREQ(GetEapErrMsg(EAP_ERRCODE_LOGOFF_FAIL), "Log off fail");
     EXPECT_STREQ(GetEapErrMsg(EAP_ERRCODE_INVALID_PROFILE), "Invalid profile");
