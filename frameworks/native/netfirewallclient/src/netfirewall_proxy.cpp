@@ -840,6 +840,31 @@ int32_t NetFirewallProxy::SendVerdict(int32_t queueNum, uint32_t packetId, uint3
     return ret;
 }
 
+int32_t NetFirewallProxy::SetNetworkWaterMark(const int32_t mark)
+{
+    MessageParcel data;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        NETMGR_EXT_LOG_E("WriteInterfaceToken failed");
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    if (!data.WriteInt32(mark)) {
+        NETMGR_EXT_LOG_E("WriteInt32 mark failed");
+        return NETMANAGER_EXT_ERR_WRITE_DATA_FAIL;
+    }
+    sptr<IRemoteObject> remote = Remote();
+    if (remote == nullptr) {
+        NETMGR_EXT_LOG_E("Remote is null");
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = remote->SendRequest(static_cast<uint32_t>(SET_NETWORK_WATER_MARK), data, reply, option);
+    if (ret != FIREWALL_SUCCESS) {
+        NETMGR_EXT_LOG_E("proxy SendRequest failed, error code: [%{public}d]", ret);
+    }
+    return ret;
+}
+
 int32_t NetFirewallProxy::GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd)
 {
     MessageParcel data;

@@ -142,6 +142,37 @@ int32_t NetFirewallService::SetNetFirewallPolicy(const int32_t userId, const spt
     return ret;
 }
 
+int32_t NetFirewallService::SetNetworkWaterMark(const int32_t mark)
+{
+    // mark: NETWORK_WATER_MARK_MIN..NETWORK_WATER_MARK_MAX enable the watermark,
+    // NETWORK_WATER_MARK_DISABLED disables it
+    if (mark < NETWORK_WATER_MARK_MIN || mark > NETWORK_WATER_MARK_DISABLED) {
+        NETMGR_EXT_LOG_E("SetNetworkWaterMark invalid mark=%{public}d", mark);
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    int32_t ret = NetsysController::GetInstance().SetNetworkWaterMark(mark);
+    if (ret != NETMANAGER_SUCCESS) {
+        NETMGR_EXT_LOG_E("SetNetworkWaterMark failed, ret=%{public}d", ret);
+        return ret;
+    }
+    // Remember the accepted value: netsysnative may restart and lose the bpf map state, the
+    // service re-applies it from OnAddSystemAbility() instead of leaving the watermark disabled.
+    lastWaterMark_ = mark;
+    NETMGR_EXT_LOG_I("SetNetworkWaterMark success, mark=%{public}d", mark);
+    return FIREWALL_SUCCESS;
+}
+
+void NetFirewallService::RestoreNetworkWaterMark()
+{
+    int32_t mark = lastWaterMark_.load();
+    if (mark < NETWORK_WATER_MARK_MIN || mark > NETWORK_WATER_MARK_DISABLED) {
+        // nothing was applied before, keep the watermark untouched
+        return;
+    }
+    int32_t ret = NetsysController::GetInstance().SetNetworkWaterMark(mark);
+    NETMGR_EXT_LOG_I("restore network watermark mark=%{public}d ret=%{public}d", mark, ret);
+}
+
 /**
  * Query firewall status
  *
@@ -339,18 +370,28 @@ int32_t NetFirewallService::OnInit()
 void NetFirewallService::OnAddSystemAbility(int32_t systemAbilityId, const std::string &deviceId)
 {
     NETMGR_EXT_LOG_I("OnAddSystemAbility systemAbilityId:%{public}d added!", systemAbilityId);
-    std::lock_guard<std::mutex> lock(saMutex_);
-    if (systemAbilityId == COMM_NETSYS_NATIVE_SYS_ABILITY_ID) {
-        if (hasSaRemoved_) {
-            NETMGR_EXT_LOG_I("native reboot, reset firewall rules.");
-            NetFirewallRuleManager::GetInstance().OpenOrCloseNativeFirewall(
-                NetFirewallPolicyManager::GetInstance().IsFirewallOpen());
-            NetFirewallInterceptRecorder::GetInstance()->RegisterInterceptCallback();
-            hasSaRemoved_ = false;
+    bool restoreWaterMark = false;
+    {
+        std::lock_guard<std::mutex> lock(saMutex_);
+        if (systemAbilityId == COMM_NETSYS_NATIVE_SYS_ABILITY_ID) {
+            if (hasSaRemoved_) {
+                NETMGR_EXT_LOG_I("native reboot, reset firewall rules.");
+                NetFirewallRuleManager::GetInstance().OpenOrCloseNativeFirewall(
+                    NetFirewallPolicyManager::GetInstance().IsFirewallOpen());
+                NetFirewallInterceptRecorder::GetInstance()->RegisterInterceptCallback();
+                hasSaRemoved_ = false;
+            }
+            // netsysnative re-initializes its bpf state on restart, so the watermark has to be
+            // pushed again, otherwise the access control marking silently stops working
+            restoreWaterMark = true;
+            // After the universal service is launched, you can register for broadcast monitoring
+        } else if (systemAbilityId == COMMON_EVENT_SERVICE_ID && subscriber_ == nullptr) {
+            SubscribeCommonEvent();
         }
-        // After the universal service is launched, you can register for broadcast monitoring
-    } else if (systemAbilityId == COMMON_EVENT_SERVICE_ID && subscriber_ == nullptr) {
-        SubscribeCommonEvent();
+    }
+    if (restoreWaterMark) {
+        // kept out of saMutex_: this path calls netsysnative over IPC
+        RestoreNetworkWaterMark();
     }
 }
 

@@ -42,6 +42,7 @@
 #include "netfirewall_proxy.h"
 #include "netfirewall_service.h"
 #include "mock_i_net_intercept_record_callback_test.h"
+#include "mock_netfirewall_service_stub_test.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -616,6 +617,87 @@ HWTEST_F(NetFirewallClientTest, UnregisterInterceptRecordsCallbackProxy001, Test
     sptr<INetInterceptRecordCallback> callback = nullptr;
     int32_t ret = proxy->UnregisterInterceptRecordsCallback(callback);
     EXPECT_EQ(ret, NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL);
+}
+
+/**
+ * @tc.name: SetNetworkWaterMark001
+ * @tc.desc: Test NetFirewallClient SetNetworkWaterMark success and mark passed to proxy.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallClientTest, SetNetworkWaterMark001, TestSize.Level1)
+{
+    std::shared_ptr<NetFirewallClient> netFirewallClient = std::make_shared<NetFirewallClient>();
+    ASSERT_NE(netFirewallClient, nullptr);
+    sptr<MockNetFirewallServiceStub> mockService = new (std::nothrow) MockNetFirewallServiceStub();
+    ASSERT_NE(mockService, nullptr);
+    netFirewallClient->netfirewallService_ = mockService;
+    EXPECT_EQ(netFirewallClient->SetNetworkWaterMark(3), FIREWALL_SUCCESS);
+    EXPECT_EQ(mockService->waterMarkMark_, 3);
+}
+
+/**
+ * @tc.name: SetNetworkWaterMark002
+ * @tc.desc: Test NetFirewallClient SetNetworkWaterMark with invalid parameter returned by proxy.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallClientTest, SetNetworkWaterMark002, TestSize.Level1)
+{
+    std::shared_ptr<NetFirewallClient> netFirewallClient = std::make_shared<NetFirewallClient>();
+    ASSERT_NE(netFirewallClient, nullptr);
+    sptr<MockNetFirewallServiceStub> mockService = new (std::nothrow) MockNetFirewallServiceStub();
+    ASSERT_NE(mockService, nullptr);
+    mockService->waterMarkRet_ = FIREWALL_ERR_INVALID_PARAMETER;
+    netFirewallClient->netfirewallService_ = mockService;
+    EXPECT_EQ(netFirewallClient->SetNetworkWaterMark(-1), FIREWALL_ERR_INVALID_PARAMETER);
+}
+
+/**
+ * @tc.name: SetNetworkWaterMark003
+ * @tc.desc: Test NetFirewallClient SetNetworkWaterMark with internal error returned by proxy.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallClientTest, SetNetworkWaterMark003, TestSize.Level1)
+{
+    std::shared_ptr<NetFirewallClient> netFirewallClient = std::make_shared<NetFirewallClient>();
+    ASSERT_NE(netFirewallClient, nullptr);
+    sptr<MockNetFirewallServiceStub> mockService = new (std::nothrow) MockNetFirewallServiceStub();
+    ASSERT_NE(mockService, nullptr);
+    mockService->waterMarkRet_ = FIREWALL_ERR_INTERNAL;
+    netFirewallClient->netfirewallService_ = mockService;
+    EXPECT_EQ(netFirewallClient->SetNetworkWaterMark(0), FIREWALL_ERR_INTERNAL);
+}
+
+/**
+ * @tc.name: SetNetworkWaterMark004
+ * @tc.desc: Test NetFirewallClient SetNetworkWaterMark passes the permission error through.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallClientTest, SetNetworkWaterMark004, TestSize.Level1)
+{
+    std::shared_ptr<NetFirewallClient> netFirewallClient = std::make_shared<NetFirewallClient>();
+    ASSERT_NE(netFirewallClient, nullptr);
+    sptr<MockNetFirewallServiceStub> mockService = new (std::nothrow) MockNetFirewallServiceStub();
+    ASSERT_NE(mockService, nullptr);
+    mockService->waterMarkRet_ = FIREWALL_ERR_PERMISSION_DENIED;
+    netFirewallClient->netfirewallService_ = mockService;
+    EXPECT_EQ(netFirewallClient->SetNetworkWaterMark(0), FIREWALL_ERR_PERMISSION_DENIED);
+}
+
+/**
+ * @tc.name: SetNetworkWaterMark005
+ * @tc.desc: Test NetFirewallClient SetNetworkWaterMark passes an unmapped error code through.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallClientTest, SetNetworkWaterMark005, TestSize.Level1)
+{
+    std::shared_ptr<NetFirewallClient> netFirewallClient = std::make_shared<NetFirewallClient>();
+    ASSERT_NE(netFirewallClient, nullptr);
+    sptr<MockNetFirewallServiceStub> mockService = new (std::nothrow) MockNetFirewallServiceStub();
+    ASSERT_NE(mockService, nullptr);
+    mockService->waterMarkRet_ = FIREWALL_ERR_NO_USER;
+    netFirewallClient->netfirewallService_ = mockService;
+    // The client no longer folds unknown results: the original code is what identifies the cause.
+    EXPECT_EQ(netFirewallClient->SetNetworkWaterMark(0), FIREWALL_ERR_NO_USER);
 }
 
 HWTEST_F(NetFirewallClientTest, CreateRedirector001, TestSize.Level1)

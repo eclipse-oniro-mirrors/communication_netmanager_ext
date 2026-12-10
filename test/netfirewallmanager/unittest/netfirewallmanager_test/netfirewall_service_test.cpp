@@ -47,6 +47,7 @@
 #include "netfirewall_hisysevent.h"
 #include "netfirewall_intercept_recorder.h"
 #include "mock_i_net_intercept_record_callback_test.h"
+#include "mock_netsys_watermark.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -2082,6 +2083,85 @@ HWTEST_F(NetFirewallServiceTest, SendVerdict002, TestSize.Level1)
     uint32_t mark = 0;
     int32_t ret = instance_->SendVerdict(queueNum, packetId, verdict, mark);
     EXPECT_NE(ret, FIREWALL_SUCCESS);
+}
+
+HWTEST_F(NetFirewallServiceTest, SetNetworkWaterMark001, TestSize.Level1)
+{
+    SetMockNetworkWaterMarkResult(NETMANAGER_SUCCESS);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(0), FIREWALL_SUCCESS);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(3), FIREWALL_SUCCESS);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(7), FIREWALL_SUCCESS);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(8), FIREWALL_SUCCESS);
+    ResetMockNetworkWaterMark();
+}
+
+HWTEST_F(NetFirewallServiceTest, SetNetworkWaterMark002, TestSize.Level1)
+{
+    SetMockNetworkWaterMarkResult(NETMANAGER_SUCCESS);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(-1), FIREWALL_ERR_INVALID_PARAMETER);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(-100), FIREWALL_ERR_INVALID_PARAMETER);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(9), FIREWALL_ERR_INVALID_PARAMETER);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(100), FIREWALL_ERR_INVALID_PARAMETER);
+    ResetMockNetworkWaterMark();
+}
+
+HWTEST_F(NetFirewallServiceTest, SetNetworkWaterMark003, TestSize.Level1)
+{
+    // Clear the singleton proxy only for this case; the guard restores it even when an assertion
+    // aborts the test, so the following cases still see a usable service proxy.
+    struct NetsysServiceRestoreGuard {
+        sptr<INetsysControllerService> backup;
+        NetsysServiceRestoreGuard() : backup(NetsysController::GetInstance().netsysService_)
+        {
+            NetsysController::GetInstance().netsysService_ = nullptr;
+        }
+        ~NetsysServiceRestoreGuard()
+        {
+            NetsysController::GetInstance().netsysService_ = backup;
+        }
+    };
+    NetsysServiceRestoreGuard guard;
+    EXPECT_EQ(instance_->SetNetworkWaterMark(0), NETSYS_NETSYSSERVICE_NULL);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(3), NETSYS_NETSYSSERVICE_NULL);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(8), NETSYS_NETSYSSERVICE_NULL);
+}
+
+HWTEST_F(NetFirewallServiceTest, SetNetworkWaterMark004, TestSize.Level1)
+{
+    SetMockNetworkWaterMarkResult(NETMANAGER_ERR_INTERNAL);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(3), NETMANAGER_ERR_INTERNAL);
+    SetMockNetworkWaterMarkResult(NETMANAGER_ERR_INVALID_PARAMETER);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(3), NETMANAGER_ERR_INVALID_PARAMETER);
+    SetMockNetworkWaterMarkResult(NETMANAGER_SUCCESS);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(3), FIREWALL_SUCCESS);
+    ResetMockNetworkWaterMark();
+}
+
+/**
+ * @tc.name: RestoreNetworkWaterMarkAfterNativeRestart001
+ * @tc.desc: The last accepted watermark is pushed again when netsysnative reports its SA again.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceTest, RestoreNetworkWaterMarkAfterNativeRestart001, TestSize.Level1)
+{
+    SetMockNetworkWaterMarkResult(NETMANAGER_SUCCESS);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(5), FIREWALL_SUCCESS);
+    int32_t callsBeforeRestart = GetMockNetworkWaterMarkCallCount();
+    EXPECT_EQ(callsBeforeRestart, 1);
+    EXPECT_EQ(GetMockNetworkWaterMarkLastMark(), 5);
+
+    // netsysnative restarts and its SA is added again: the cached mark must be pushed once more
+    instance_->OnAddSystemAbility(COMM_NETSYS_NATIVE_SYS_ABILITY_ID, "");
+    EXPECT_EQ(GetMockNetworkWaterMarkCallCount(), callsBeforeRestart + 1);
+    EXPECT_EQ(GetMockNetworkWaterMarkLastMark(), 5);
+
+    // a service that never accepted a mark must not push anything on a native restart
+    ResetMockNetworkWaterMark();
+    SetMockNetworkWaterMarkResult(NETMANAGER_SUCCESS);
+    instance_->lastWaterMark_ = -1;
+    instance_->OnAddSystemAbility(COMM_NETSYS_NATIVE_SYS_ABILITY_ID, "");
+    EXPECT_EQ(GetMockNetworkWaterMarkCallCount(), 0);
+    ResetMockNetworkWaterMark();
 }
 
 /**

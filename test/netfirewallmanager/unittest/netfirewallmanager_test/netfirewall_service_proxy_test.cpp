@@ -241,6 +241,10 @@ public:
             case static_cast<uint32_t>(INetFirewallService::DESTROY_PACKET_CONTROLLER):
             case static_cast<uint32_t>(INetFirewallService::SEND_VERDICT):
                 break;
+            case static_cast<uint32_t>(INetFirewallService::SET_NETWORK_WATER_MARK):
+                data.ReadInterfaceToken();
+                data.ReadInt32(waterMarkMark_);
+                break;
             case static_cast<uint32_t>(INetFirewallService::GET_TPROXY_FD):
                 WriteTproxyFdReply(reply);
                 break;
@@ -314,6 +318,9 @@ private:
     }
 
     int eCode = FIREWALL_SUCCESS;
+
+public:
+    int32_t waterMarkMark_ = -1;
 };
 
 class NetFirewallServiceProxyTest : public testing::Test {
@@ -332,7 +339,10 @@ void NetFirewallServiceProxyTest::TearDownTestCase() {}
 
 void NetFirewallServiceProxyTest::SetUp() {}
 
-void NetFirewallServiceProxyTest::TearDown() {}
+void NetFirewallServiceProxyTest::TearDown()
+{
+    remoteObj_->SetErrorCode(FIREWALL_SUCCESS);
+}
 
 HWTEST_F(NetFirewallServiceProxyTest, SetNetFirewallPolicy001, TestSize.Level1)
 {
@@ -559,6 +569,41 @@ HWTEST_F(NetFirewallServiceProxyTest, SendVerdict001, TestSize.Level1)
     uint32_t mark = 0;
     auto ret = instance_->SendVerdict(queueNum, packetId, verdict, mark);
     EXPECT_EQ(ret, FIREWALL_SUCCESS);
+}
+
+HWTEST_F(NetFirewallServiceProxyTest, SetNetworkWaterMark001, TestSize.Level1)
+{
+    NetManagerExtAccessToken token;
+    auto ret = instance_->SetNetworkWaterMark(3);
+    EXPECT_EQ(ret, FIREWALL_SUCCESS);
+    EXPECT_EQ(remoteObj_->waterMarkMark_, 3);
+}
+
+HWTEST_F(NetFirewallServiceProxyTest, SetNetworkWaterMark002, TestSize.Level1)
+{
+    NetManagerExtAccessToken token;
+    remoteObj_->SetErrorCode(FIREWALL_ERR_INVALID_PARAMETER);
+    auto ret = instance_->SetNetworkWaterMark(-1);
+    EXPECT_EQ(ret, FIREWALL_ERR_INVALID_PARAMETER);
+    EXPECT_EQ(remoteObj_->waterMarkMark_, -1);
+}
+
+HWTEST_F(NetFirewallServiceProxyTest, SetNetworkWaterMark003, TestSize.Level1)
+{
+    NetManagerExtAccessToken token;
+    remoteObj_->SetErrorCode(FIREWALL_ERR_INTERNAL);
+    auto ret = instance_->SetNetworkWaterMark(8);
+    EXPECT_EQ(ret, FIREWALL_ERR_INTERNAL);
+    EXPECT_EQ(remoteObj_->waterMarkMark_, 8);
+}
+
+HWTEST_F(NetFirewallServiceProxyTest, SetNetworkWaterMark004, TestSize.Level1)
+{
+    // A proxy without a remote object must fail before sending the request.
+    NetManagerExtAccessToken token;
+    sptr<NetFirewallProxy> proxy = new (std::nothrow) NetFirewallProxy(nullptr);
+    ASSERT_NE(proxy, nullptr);
+    EXPECT_EQ(proxy->SetNetworkWaterMark(3), NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL);
 }
 
 /**
