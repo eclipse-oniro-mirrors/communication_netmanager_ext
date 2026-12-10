@@ -33,6 +33,10 @@ static constexpr int32_t EAP_ERRCODE_PARAMETER_ERROR = 401;
 static constexpr int32_t ETH_EAP_ACTION_CONNECT = 0;
 static constexpr int32_t ETH_EAP_ACTION_DISCONNECT = 1;
 
+/** 201 权限校验失败的标准文案（与 @ohos.net.eap.d.ts 中 EthEap 接口的 @throws 描述一致） */
+static constexpr const char *EAP_PERMISSION_DENIED_MSG =
+    "Permission verification failed. The application does not have the permission required to call the API.";
+
 /** 错误码对应的错误消息（与 d.ts @throws 文档一致） */
 static const char *GetEapErrMsg(int32_t errCode)
 {
@@ -40,7 +44,7 @@ static const char *GetEapErrMsg(int32_t errCode)
         case EAP_ERRCODE_PARAMETER_ERROR:
             return "Parameter error";
         case EAP_ERRCODE_PERMISSION_DENIED:
-            return "Permission denied";
+            return EAP_PERMISSION_DENIED_MSG;
         case EAP_ERRCODE_INVALID_NETID:
             return "Invalid netId";
         case EAP_ERRCODE_LOGOFF_FAIL:
