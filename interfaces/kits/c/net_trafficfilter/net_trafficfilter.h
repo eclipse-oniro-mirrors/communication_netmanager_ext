@@ -263,8 +263,8 @@ int32_t OH_TrafficFilter_ClearRedirectRule(OH_TrafficFilter_Redirector* redirect
  * The returned fd can be used with recvmsg() to receive redirected UDP packets. The original
  * destination address is carried in the IP_ORIGDSTADDR / IPV6_ORIGDSTADDR control message.
  *
- * @param redirector OH_TrafficFilter_Redirector handle. Cannot be NULL.
- * @param fd Output parameter, the transparent socket fd (<0 means failure). Cannot be NULL.
+ * @param redirector [in] OH_TrafficFilter_Redirector handle. Cannot be NULL.
+ * @param fd [out] Output parameter, the transparent socket fd (<0 means failure). Cannot be NULL.
  * @return <ul><li>{@link OH_TRAFFICFILTER_OK} on success.</li>
  *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied or the redirector
  *         does not belong to the caller.</li>
@@ -277,6 +277,33 @@ int32_t OH_TrafficFilter_ClearRedirectRule(OH_TrafficFilter_Redirector* redirect
  * @since 26.1.0
  */
 int32_t OH_TrafficFilter_GetTproxyFd(OH_TrafficFilter_Redirector* redirector, int32_t* fd);
+
+/**
+ * @brief Adds a UDP TPROXY redirection rule
+ *
+ * Adds a UDP TPROXY redirection rule. Matching UDP packets are transparently redirected
+ * to the redirector's local listening socket. After the rule is added successfully, use
+ * {@link OH_TrafficFilter_GetTproxyFd} to obtain the transparent listening socket fd and
+ * receive the redirected packets. To delete a rule, call {@link OH_TrafficFilter_ClearRedirectRule}.
+ *
+ * @param redirector [in] OH_TrafficFilter_Redirector handle. Cannot be NULL.
+ * @param rule [in] Pointer to the UDP TPROXY redirection rule described by
+ *     {@link OH_TrafficFilter_UdpTproxyRule}. Cannot be NULL.
+ * @return <ul><li>{@link OH_TRAFFICFILTER_OK} on success.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_INVALID_PARAM} if redirector or rule is NULL, or the
+ *         rule parameters are invalid.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_TOO_MANY_RULES} if too many rules are added.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_TPROXY_ERROR} if TPROXY resource allocation or rule
+ *         installation fails, or the service is unavailable.</li></ul>
+ *
+ * @permission ohos.permission.kernel.TRAFFIC_FILTER
+ * @since 26.1.0
+ */
+int32_t OH_TrafficFilter_AddUdpTproxyRule(
+    OH_TrafficFilter_Redirector* redirector,
+    const OH_TrafficFilter_UdpTproxyRule* rule
+);
 
 /**
  * @brief Queries corresponding process information based on connection information

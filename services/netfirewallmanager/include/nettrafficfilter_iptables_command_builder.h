@@ -48,6 +48,7 @@ public:
     static std::string GenerateChainName(int32_t uid, uint32_t groupId);
     static std::string GetHookPointName(TrafficFilterHookPoint hookPoint);
     static int32_t ExecuteIptablesCommand(const std::string& command, TrafficFilterIPFamily family);
+    static int32_t ExecuteIptablesCommandStrict(const std::string& command, TrafficFilterIPFamily family);
 
     static std::string BuildPacketFilterCommand(const TrafficFilterPacketRule& rule,
         const std::string& chainName, int32_t queueNum);

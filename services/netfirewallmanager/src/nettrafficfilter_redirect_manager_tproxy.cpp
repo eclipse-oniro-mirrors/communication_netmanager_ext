@@ -328,7 +328,7 @@ void RollbackIpCommands(const std::vector<std::string> &applied, uint32_t tableI
 }
 } // namespace
 
-/* SA 8300 重启后的唯一恢复入口：首次 Create/Add 串行发现、清理并复核。
+/* SA 8300 重启后的唯一恢复入口：首次 UDP Add 串行发现、清理并复核。
  * 不在 OnStart 自动执行，不做持久化；任何一步失败都保持 pending，拒绝新资源。 */
 int32_t NetTrafficFilterRedirectManager::EnsureSa8300TproxyRecovery()
 {

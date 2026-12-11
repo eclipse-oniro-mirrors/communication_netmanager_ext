@@ -57,6 +57,25 @@ int32_t OH_TrafficFilter_AddRedirectRule(OH_TrafficFilter_Redirector* redirector
     return RedirectorAdapterManager::GetInstance().AddRedirectRule(redirector, rule);
 }
 
+int32_t OH_TrafficFilter_AddUdpTproxyRule(OH_TrafficFilter_Redirector* redirector,
+    const OH_TrafficFilter_UdpTproxyRule* rule)
+{
+    if (redirector == nullptr) {
+        NETMGR_EXT_LOG_E("AddUdpTproxyRule: redirector is NULL");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    if (rule == nullptr) {
+        NETMGR_EXT_LOG_E("AddUdpTproxyRule: rule is NULL");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    if (rule->size < UDP_TPROXY_RULE_MIN_SIZE) {
+        NETMGR_EXT_LOG_E("AddUdpTproxyRule: invalid rule size=%{public}u, min=%{public}u",
+            rule->size, UDP_TPROXY_RULE_MIN_SIZE);
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    return RedirectorAdapterManager::GetInstance().AddUdpTproxyRule(redirector, rule);
+}
+
 int32_t OH_TrafficFilter_ClearRedirectRule(OH_TrafficFilter_Redirector* redirector)
 {
     if (redirector == nullptr) {

@@ -224,7 +224,7 @@ private:
     mutable std::mutex observerMutex_;
     std::atomic<bool> isGloballyEnabled_{true};
     ffrt::mutex recoveryMutex_;
-    bool recoveryPending_ = true; // 仅由首次 Create/Add 触发；失败后保持 true 等待应用重试
+    bool recoveryPending_ = true; // 仅由首次 UDP Add 触发；失败后保持 true 等待应用重试
 };
 
 } // namespace NetManagerStandard

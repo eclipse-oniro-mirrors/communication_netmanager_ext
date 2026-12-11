@@ -541,8 +541,9 @@ std::string NetTrafficFilterIptablesCommandBuilder::FormatNatAddressWithPort(
     return "";
 }
 
-int32_t NetTrafficFilterIptablesCommandBuilder::ExecuteIptablesCommand(
-    const std::string& command, TrafficFilterIPFamily family)
+/* 普通入口保持基线语义：命令失败仅记录日志、按成功返回；严格入口供 TPROXY 原子下发回滚使用。 */
+static int32_t RunIptablesCommand(
+    const std::string& command, TrafficFilterIPFamily family, bool strictResult)
 {
     if (command.empty()) {
         NETMGR_EXT_LOG_E("empty iptables command");
@@ -572,10 +573,22 @@ int32_t NetTrafficFilterIptablesCommandBuilder::ExecuteIptablesCommand(
     if (ret != 0) {
         NETMGR_EXT_LOG_E("Failed to execute iptables command: %{private}s, error: %{public}s",
             command.c_str(), respond.c_str());
-        return -1;
+        return strictResult ? -1 : 0;
     }
     NETMGR_EXT_LOG_I("Executed iptables command: %{private}s", command.c_str());
     return 0;
+}
+
+int32_t NetTrafficFilterIptablesCommandBuilder::ExecuteIptablesCommand(
+    const std::string& command, TrafficFilterIPFamily family)
+{
+    return RunIptablesCommand(command, family, false);
+}
+
+int32_t NetTrafficFilterIptablesCommandBuilder::ExecuteIptablesCommandStrict(
+    const std::string& command, TrafficFilterIPFamily family)
+{
+    return RunIptablesCommand(command, family, true);
 }
 
 std::string NetTrafficFilterIptablesCommandBuilder::BuildPacketFilterCommand(
