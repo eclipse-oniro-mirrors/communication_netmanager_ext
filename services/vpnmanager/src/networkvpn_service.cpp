@@ -997,9 +997,6 @@ int32_t NetworkVpnService::SetUpVpnInternal(const VpnConfigRawData& configData, 
         ReportVpnTrace(vpnTraceList);
         return NETMANAGER_EXT_ERR_INTERNAL;
     }
-    if (vpnObj->multiVpnInfo_ != nullptr) {
-        vpnObj->multiVpnInfo_->isVpnExtCall = isVpnExtCall;
-    }
 #endif // SUPPORT_SYSVPN
     ret = vpnObj->SetUp(isInternalChannel);
     if (ret != NETMANAGER_EXT_SUCCESS) {
