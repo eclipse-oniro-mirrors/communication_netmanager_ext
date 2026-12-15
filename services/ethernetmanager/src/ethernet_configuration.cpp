@@ -266,6 +266,11 @@ sptr<InterfaceConfiguration> EthernetConfiguration::ConvertJsonToConfiguration(c
         NETMGR_EXT_LOG_E("ConvertJsonToConfiguration required field missing");
         return nullptr;
     }
+    if (!cJSON_IsString(ipItem) || !cJSON_IsString(routeItem) || !cJSON_IsString(gatewayItem) ||
+        !cJSON_IsString(netmaskItem) || !cJSON_IsString(dnsItem) || !cJSON_IsString(routeMaskItem)) {
+        NETMGR_EXT_LOG_E("ConvertJsonToConfiguration required field is not a string");
+        return nullptr;
+    }
     std::string ip = ipItem->valuestring;
     std::string route = routeItem->valuestring;
     std::string gateway = gatewayItem->valuestring;
