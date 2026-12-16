@@ -469,10 +469,6 @@ int32_t NetTrafficFilterRedirectManager::CreateRedirector(const std::string& bun
         NETMGR_EXT_LOG_E("CreateRedirector parameter validation failed");
         return TRAFFICFILTER_ERROR_INVALID_PARAM;
     }
-    int32_t recoveryRet = EnsureSa8300TproxyRecovery();
-    if (recoveryRet != TRAFFICFILTER_OK) {
-        return recoveryRet;
-    }
 
     int32_t callingUid = IPCSkeleton::GetCallingUid();
     int32_t callingPid = IPCSkeleton::GetCallingPid();
@@ -1106,106 +1102,6 @@ void NetTrafficFilterRedirectManager::HandleGlobalDisabledAfterAdd(
     }
 }
 
-namespace {
-constexpr uint32_t MAX_MULTI_IP_COUNT = 16;
-constexpr uint32_t MAX_MULTI_PORT_COUNT = 64;
-constexpr size_t SRC_MAC_LEN = 6;
-
-bool IsSameIpAddress(const TrafficFilterIPAddress &lhs, const TrafficFilterIPAddress &rhs)
-{
-    return lhs.family_ == rhs.family_ && memcmp(lhs.addr_, rhs.addr_, sizeof(lhs.addr_)) == 0;
-}
-
-bool IsSameIpMatch(const TrafficFilterIPMatch &lhs, const TrafficFilterIPMatch &rhs)
-{
-    if (lhs.type_ != rhs.type_ || lhs.invert_ != rhs.invert_) {
-        return false;
-    }
-    switch (lhs.type_) {
-        case static_cast<int32_t>(TrafficFilterIPMatchType::IP_MATCH_ANY):
-            return true;
-        case static_cast<int32_t>(TrafficFilterIPMatchType::IP_MATCH_SINGLE):
-            return IsSameIpAddress(lhs.single_, rhs.single_);
-        case static_cast<int32_t>(TrafficFilterIPMatchType::IP_MATCH_CIDR):
-            return lhs.cidr_.prefixLen_ == rhs.cidr_.prefixLen_ &&
-                IsSameIpAddress(lhs.cidr_.base_, rhs.cidr_.base_);
-        case static_cast<int32_t>(TrafficFilterIPMatchType::IP_MATCH_RANGE):
-            return IsSameIpAddress(lhs.range_.start_, rhs.range_.start_) &&
-                IsSameIpAddress(lhs.range_.end_, rhs.range_.end_);
-        case static_cast<int32_t>(TrafficFilterIPMatchType::IP_MATCH_MULTI): {
-            if (lhs.multi_.ipCount_ != rhs.multi_.ipCount_) {
-                return false;
-            }
-            for (uint32_t i = 0; i < lhs.multi_.ipCount_ && i < MAX_MULTI_IP_COUNT; ++i) {
-                if (!IsSameIpAddress(lhs.multi_.ips_[i], rhs.multi_.ips_[i])) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        default:
-            return false;
-    }
-}
-
-bool IsSamePortMatch(const TrafficFilterPortMatch &lhs, const TrafficFilterPortMatch &rhs)
-{
-    if (lhs.type_ != rhs.type_ || lhs.invert_ != rhs.invert_) {
-        return false;
-    }
-    switch (lhs.type_) {
-        case static_cast<int32_t>(TrafficFilterPortMatchType::PORT_MATCH_ANY):
-            return true;
-        case static_cast<int32_t>(TrafficFilterPortMatchType::PORT_MATCH_SINGLE):
-            return lhs.single_ == rhs.single_;
-        case static_cast<int32_t>(TrafficFilterPortMatchType::PORT_MATCH_RANGE):
-            return lhs.range_.startPort_ == rhs.range_.startPort_ &&
-                lhs.range_.endPort_ == rhs.range_.endPort_;
-        case static_cast<int32_t>(TrafficFilterPortMatchType::PORT_MATCH_MULTI): {
-            if (lhs.multi_.portCount_ != rhs.multi_.portCount_) {
-                return false;
-            }
-            for (uint32_t i = 0; i < lhs.multi_.portCount_ && i < MAX_MULTI_PORT_COUNT; ++i) {
-                if (lhs.multi_.ports_[i] != rhs.multi_.ports_[i]) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        default:
-            return false;
-    }
-}
-
-bool IsSameInterfaceMatch(const TrafficFilterInterfaceMatch &lhs, const TrafficFilterInterfaceMatch &rhs)
-{
-    return lhs.enabled_ == rhs.enabled_ && lhs.invert_ == rhs.invert_ &&
-        lhs.isPrefix_ == rhs.isPrefix_ && lhs.ifName_ == rhs.ifName_;
-}
-
-bool IsSameRedirectRule(const TrafficFilterRedirectRule &lhs, const TrafficFilterRedirectRule &rhs)
-{
-    if (lhs.priority_ != rhs.priority_ || lhs.hookPoint_ != rhs.hookPoint_ ||
-        lhs.protocol_ != rhs.protocol_ || lhs.uidStart_ != rhs.uidStart_ ||
-        lhs.uidEnd_ != rhs.uidEnd_ || lhs.proxyPort_ != rhs.proxyPort_ ||
-        lhs.tproxyLocalPort_ != rhs.tproxyLocalPort_ || lhs.tproxyMark_ != rhs.tproxyMark_ ||
-        lhs.tproxyTableId_ != rhs.tproxyTableId_ || lhs.srcMacEnabled_ != rhs.srcMacEnabled_) {
-        return false;
-    }
-    if (!IsSameIpAddress(lhs.proxyIp_, rhs.proxyIp_) || !IsSameIpMatch(lhs.srcIp_, rhs.srcIp_) ||
-        !IsSamePortMatch(lhs.srcPort_, rhs.srcPort_) || !IsSameIpMatch(lhs.dstIp_, rhs.dstIp_) ||
-        !IsSamePortMatch(lhs.dstPort_, rhs.dstPort_) ||
-        !IsSameInterfaceMatch(lhs.inInterface_, rhs.inInterface_) ||
-        !IsSameInterfaceMatch(lhs.outInterface_, rhs.outInterface_)) {
-        return false;
-    }
-    if (lhs.srcMacEnabled_ && memcmp(lhs.srcMac_, rhs.srcMac_, SRC_MAC_LEN) != 0) {
-        return false;
-    }
-    return true;
-}
-} // namespace
-
 int32_t NetTrafficFilterRedirectManager::AddRedirectRule(const std::string& redirectorId,
     const TrafficFilterRedirectRule* rule)
 {
@@ -1213,7 +1109,7 @@ int32_t NetTrafficFilterRedirectManager::AddRedirectRule(const std::string& redi
         NETMGR_EXT_LOG_E("AddRedirectRule failed: rule is null");
         return TRAFFICFILTER_ERROR_INVALID_PARAM;
     }
-    /* 对外入参为 0（自动分配）或 1~255 逻辑编号，在规则校验、去重、入库之前
+    /* 对外入参为 0（自动分配）或 1~255 逻辑编号，在规则校验、入库之前
      * 统一归一化为内部 raw mark/tableId，后续全链路只使用 raw。 */
     TrafficFilterRedirectRule normalized = *rule;
     if (normalized.protocol_ == NETTRAFFICFILTER_PROTO_UDP &&
@@ -1225,9 +1121,11 @@ int32_t NetTrafficFilterRedirectManager::AddRedirectRule(const std::string& redi
     if (!ValidateRuleForAdd(normalized)) {
         return TRAFFICFILTER_ERROR_INVALID_PARAM;
     }
-    int32_t recoveryRet = EnsureSa8300TproxyRecovery();
-    if (recoveryRet != TRAFFICFILTER_OK) {
-        return recoveryRet;
+    if (normalized.protocol_ == NETTRAFFICFILTER_PROTO_UDP) {
+        int32_t recoveryRet = EnsureSa8300TproxyRecovery();
+        if (recoveryRet != TRAFFICFILTER_OK) {
+            return recoveryRet;
+        }
     }
 
     RedirectRuleAddContext ctx;
@@ -1260,13 +1158,6 @@ int32_t NetTrafficFilterRedirectManager::PrepareRedirectRuleAdd(const std::strin
         redirector->GetCallingUid(), redirector->GetGroupId());
     ctx.newHookPoint = static_cast<TrafficFilterHookPoint>(rule.hookPoint_);
     ctx.oldRules = redirector->GetRules();
-    for (const auto &oldRule : ctx.oldRules) {
-        if (IsSameRedirectRule(oldRule, rule)) {
-            NETMGR_EXT_LOG_E("AddRedirectRule failed: duplicate rule, redirector %{public}s",
-                redirectorId.c_str());
-            return TRAFFICFILTER_ERROR_INVALID_PARAM;
-        }
-    }
     ctx.hasUdpRule = HasUdpRuleInRules(ctx.oldRules);
     ctx.affectedHookPoints = redirector->GetUsedHookPoints();
     ctx.affectedHookPoints.insert(ctx.newHookPoint);
@@ -1393,8 +1284,16 @@ int32_t NetTrafficFilterRedirectManager::PauseAllRedirectors()
         return TRAFFICFILTER_OK;
     }
 
+    /* 锁内快照：标记 I/O 会释放 mutex_，直接遍历 redirectors_ 会因并发增删导致迭代器失效。 */
+    std::vector<std::pair<std::string, std::shared_ptr<NetTrafficFilterRedirectorContext>>> snapshot;
+    snapshot.reserve(redirectors_.size());
     for (const auto& [redirectorId, redirector] : redirectors_) {
-        if (redirector == nullptr) {
+        if (redirector != nullptr) {
+            snapshot.emplace_back(redirectorId, redirector);
+        }
+    }
+    for (const auto& [redirectorId, redirector] : snapshot) {
+        if (redirectors_.find(redirectorId) == redirectors_.end()) {
             continue;
         }
         if (redirector->IsPaused()) {
@@ -1412,6 +1311,9 @@ int32_t NetTrafficFilterRedirectManager::PauseAllRedirectors()
         RemoveJumpRulesForChain(chainName, usedHookPoints);
 
         SetTproxyPauseMarkerIoOut(lock, redirector, chainName, true);
+        if (redirectors_.find(redirectorId) == redirectors_.end()) {
+            continue;
+        }
         redirector->SetPaused(true);
     }
 
@@ -1469,8 +1371,16 @@ int32_t NetTrafficFilterRedirectManager::ResumeAllRedirectorsLocked(std::unique_
         return TRAFFICFILTER_OK;
     }
 
+    /* 锁内快照：标记 I/O 会释放 mutex_，直接遍历 redirectors_ 会因并发增删导致迭代器失效。 */
+    std::vector<std::pair<std::string, std::shared_ptr<NetTrafficFilterRedirectorContext>>> snapshot;
+    snapshot.reserve(redirectors_.size());
     for (const auto& [redirectorId, redirector] : redirectors_) {
-        if (redirector == nullptr) {
+        if (redirector != nullptr) {
+            snapshot.emplace_back(redirectorId, redirector);
+        }
+    }
+    for (const auto& [redirectorId, redirector] : snapshot) {
+        if (redirectors_.find(redirectorId) == redirectors_.end()) {
             continue;
         }
         if (!redirector->IsPaused()) {
@@ -1481,6 +1391,9 @@ int32_t NetTrafficFilterRedirectManager::ResumeAllRedirectorsLocked(std::unique_
         std::string chainName = NetTrafficFilterIptablesCommandBuilder::GenerateChainName(
             redirector->GetCallingUid(), redirector->GetGroupId());
         SetTproxyPauseMarkerIoOut(lock, redirector, chainName, false);
+        if (redirectors_.find(redirectorId) == redirectors_.end()) {
+            continue;
+        }
         redirector->SetPaused(false);
     }
 
@@ -1934,7 +1847,7 @@ int32_t NetTrafficFilterRedirectManager::AppendRulesAtomic(
 {
     std::vector<std::string> rollbackStack;
     for (const auto &cmd : cmds) {
-        int32_t ret = NetTrafficFilterIptablesCommandBuilder::ExecuteIptablesCommand(
+        int32_t ret = NetTrafficFilterIptablesCommandBuilder::ExecuteIptablesCommandStrict(
             cmd, family);
         if (ret != TRAFFICFILTER_OK) {
             NETMGR_EXT_LOG_E("append failed, rollback %{public}zu cmds, ret=%{public}d",

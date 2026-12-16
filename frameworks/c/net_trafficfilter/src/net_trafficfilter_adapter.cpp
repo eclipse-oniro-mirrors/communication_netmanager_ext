@@ -574,45 +574,30 @@ static bool ConvertCRedirectRuleBaseFields(
     return true;
 }
 
-/* C 规则尾部扩展字段转换：srcMac/srcMacEnabled 与 tproxy 三项（udp.md §5.2）。
- * 旧应用 size 不覆盖对应字段时保持默认值（srcMac 全零、tproxy 0=自动分配） */
+/* C 规则 UDP 扩展字段转换：srcMac/srcMacEnabled 与 tproxy 三项（udp.md §5.2）。
+ * UDP 专属参数统一由 OH_TrafficFilter_UdpTproxyRule 承载；TCP 规则传 nullptr 时跳过 */
 static bool ConvertCRedirectRuleExtFields(
-    const OH_TrafficFilter_RedirectRule* cRule, TrafficFilterRedirectRule& ipcRule)
+    const OH_TrafficFilter_UdpTproxyRule* udpRule, TrafficFilterRedirectRule& ipcRule)
 {
-    if (IsFieldInSize(cRule->size,
-        offsetof(OH_TrafficFilter_RedirectRule, srcMac), sizeof(cRule->srcMac))) {
-        if (memcpy_s(ipcRule.srcMac_, sizeof(ipcRule.srcMac_), cRule->srcMac,
-            sizeof(cRule->srcMac)) != EOK) {
-            return false;
-        }
+    if (udpRule == nullptr) {
+        return true;
     }
-    if (IsFieldInSize(cRule->size,
-        offsetof(OH_TrafficFilter_RedirectRule, srcMacEnabled),
-        sizeof(cRule->srcMacEnabled))) {
-        ipcRule.srcMacEnabled_ = (cRule->srcMacEnabled != 0);
+    if (memcpy_s(ipcRule.srcMac_, sizeof(ipcRule.srcMac_), udpRule->srcMac,
+        sizeof(udpRule->srcMac)) != EOK) {
+        return false;
     }
-    if (IsFieldInSize(cRule->size,
-        offsetof(OH_TrafficFilter_RedirectRule, tproxyLocalPort),
-        sizeof(cRule->tproxyLocalPort))) {
-        ipcRule.tproxyLocalPort_ = cRule->tproxyLocalPort;
-    }
-    if (IsFieldInSize(cRule->size,
-        offsetof(OH_TrafficFilter_RedirectRule, tproxyMark),
-        sizeof(cRule->tproxyMark))) {
-        ipcRule.tproxyMark_ = cRule->tproxyMark;
-    }
-    if (IsFieldInSize(cRule->size,
-        offsetof(OH_TrafficFilter_RedirectRule, tproxyTableId),
-        sizeof(cRule->tproxyTableId))) {
-        ipcRule.tproxyTableId_ = cRule->tproxyTableId;
-    }
+    ipcRule.srcMacEnabled_ = (udpRule->srcMacEnabled != 0);
+    ipcRule.tproxyLocalPort_ = udpRule->tproxyLocalPort;
+    ipcRule.tproxyMark_ = udpRule->tproxyMark;
+    ipcRule.tproxyTableId_ = udpRule->tproxyTableId;
     return true;
 }
 
 static bool ConvertCRedirectRuleToIPCRule(
-    const OH_TrafficFilter_RedirectRule* cRule, TrafficFilterRedirectRule& ipcRule)
+    const OH_TrafficFilter_RedirectRule* cRule, TrafficFilterRedirectRule& ipcRule,
+    const OH_TrafficFilter_UdpTproxyRule* udpRule = nullptr)
 {
-    if (cRule == nullptr) {
+    if (cRule == nullptr || (udpRule != nullptr && udpRule->size < sizeof(OH_TrafficFilter_UdpTproxyRule))) {
         return false;
     }
 
@@ -623,7 +608,35 @@ static bool ConvertCRedirectRuleToIPCRule(
     if (!ConvertCRedirectRuleBaseFields(cRule, ipcRule)) {
         return false;
     }
-    return ConvertCRedirectRuleExtFields(cRule, ipcRule);
+    return ConvertCRedirectRuleExtFields(udpRule, ipcRule);
+}
+
+/* 将 OH_TrafficFilter_UdpTproxyRule 展开为内部 OH_TrafficFilter_RedirectRule，
+ * 复用既有校验与 C→IPC 转换链路；UDP 走 TPROXY 不改包，proxyIp/proxyPort 保持零值 */
+static bool ExpandUdpTproxyRule(
+    const OH_TrafficFilter_UdpTproxyRule* udp, OH_TrafficFilter_RedirectRule& merged)
+{
+    if (udp == nullptr || udp->size < sizeof(OH_TrafficFilter_UdpTproxyRule)) {
+        NETMGR_EXT_LOG_E("ExpandUdpTproxyRule: invalid rule size=%{public}u",
+            udp == nullptr ? 0 : udp->size);
+        return false;
+    }
+    if (memset_s(&merged, sizeof(merged), 0, sizeof(merged)) != EOK) {
+        return false;
+    }
+    merged.size = static_cast<uint32_t>(sizeof(OH_TrafficFilter_RedirectRule));
+    merged.priority = udp->priority;
+    merged.hookPoint = udp->hookPoint;
+    merged.protocol = OH_TRAFFICFILTER_PROTO_UDP;
+    merged.srcIp = udp->srcIp;
+    merged.srcPort = udp->srcPort;
+    merged.dstIp = udp->dstIp;
+    merged.dstPort = udp->dstPort;
+    merged.inInterface = udp->inInterface;
+    merged.outInterface = udp->outInterface;
+    merged.uidStart = udp->uidStart;
+    merged.uidEnd = udp->uidEnd;
+    return true;
 }
 
 static bool ValidateMacAddress(const std::string& mac)
@@ -1071,6 +1084,54 @@ int32_t RedirectorAdapterManager::AddRedirectRule(
     }
 
     NETMGR_EXT_LOG_I("AddRedirectRule: success");
+    return OH_TRAFFICFILTER_OK;
+}
+
+int32_t RedirectorAdapterManager::AddUdpTproxyRule(
+    OH_TrafficFilter_Redirector* redirector, const OH_TrafficFilter_UdpTproxyRule* rule)
+{
+    if (redirector == nullptr) {
+        NETMGR_EXT_LOG_E("AddUdpTproxyRule: redirector is NULL");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    if (rule == nullptr) {
+        NETMGR_EXT_LOG_E("AddUdpTproxyRule: rule is NULL");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    OH_TrafficFilter_RedirectRule mergedRule {};
+    if (!ExpandUdpTproxyRule(rule, mergedRule)) {
+        NETMGR_EXT_LOG_E("AddUdpTproxyRule: failed to expand UdpTproxyRule");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    if (!ValidateRedirectRule(&mergedRule)) {
+        NETMGR_EXT_LOG_E("AddUdpTproxyRule: rule validation failed");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+
+    NETMGR_EXT_LOG_I("AddUdpTproxyRule: priority=%{public}u, hookPoint=%{public}d",
+        mergedRule.priority, mergedRule.hookPoint);
+    std::string redirectorId;
+    if (!GetRedirectorId(redirector, redirectorId)) {
+        NETMGR_EXT_LOG_E("AddUdpTproxyRule: redirector handle not found in map");
+        return OH_TRAFFICFILTER_ERROR_NOT_FOUND;
+    }
+    OHOS::sptr<TrafficFilterRedirectRule> cppRule = new (std::nothrow) TrafficFilterRedirectRule();
+    if (cppRule == nullptr) {
+        NETMGR_EXT_LOG_E("AddUdpTproxyRule: failed to create TrafficFilterRedirectRule");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+
+    if (!ConvertCRedirectRuleToIPCRule(&mergedRule, *cppRule, rule)) {
+        NETMGR_EXT_LOG_E("AddUdpTproxyRule: failed to convert C struct to IPC struct");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    int32_t ret = NetFirewallClient::GetInstance().AddRedirectRule(redirectorId, cppRule);
+    if (ret != 0) {
+        NETMGR_EXT_LOG_E("AddUdpTproxyRule: NetFirewallClient::AddRedirectRule failed, ret=%{public}d", ret);
+        return static_cast<int32_t>(ret);
+    }
+
+    NETMGR_EXT_LOG_I("AddUdpTproxyRule: success");
     return OH_TRAFFICFILTER_OK;
 }
 

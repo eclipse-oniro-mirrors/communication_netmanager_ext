@@ -89,6 +89,8 @@ constexpr uint32_t PROCESS_INFO_MIN_SIZE =
     static_cast<uint32_t>(offsetof(OH_TrafficFilter_ProcessInfo, size) + sizeof(uint32_t));
 constexpr uint32_t REDIRECT_RULE_MIN_SIZE =
     static_cast<uint32_t>(offsetof(OH_TrafficFilter_RedirectRule, proxyPort) + sizeof(uint16_t));
+constexpr uint32_t UDP_TPROXY_RULE_MIN_SIZE =
+    static_cast<uint32_t>(sizeof(OH_TrafficFilter_UdpTproxyRule));
 constexpr uint32_t PACKET_CONTROLLER_MIN_SIZE =
     static_cast<uint32_t>(offsetof(OH_TrafficFilter_Config, nfqueueFlags) + sizeof(uint32_t));
 constexpr uint32_t PACKET_COPY_LEN_MAX = 0xFFFF;
@@ -111,6 +113,9 @@ public:
     int32_t DestroyRedirector(OH_TrafficFilter_Redirector* redirector);
 
     int32_t AddRedirectRule(OH_TrafficFilter_Redirector* redirector, const OH_TrafficFilter_RedirectRule* rule);
+
+    int32_t AddUdpTproxyRule(OH_TrafficFilter_Redirector* redirector,
+        const OH_TrafficFilter_UdpTproxyRule* rule);
 
     int32_t ClearRedirectRule(OH_TrafficFilter_Redirector* redirector);
 

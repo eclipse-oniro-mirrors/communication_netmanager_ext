@@ -980,6 +980,110 @@ typedef struct OH_TrafficFilter_FilterRule {
 typedef struct OH_TrafficFilter_Redirector OH_TrafficFilter_Redirector;
 
 /**
+ * @brief UDP TPROXY redirection rule.
+ *
+ * Initialization rule:
+ * Before calling {@link OH_TrafficFilter_AddUdpTproxyRule}, the caller must clear this structure
+ * to zero, for example by using memset, and then set {@link size} to the actual size of the
+ * structure allocated by the caller, usually sizeof(OH_TrafficFilter_UdpTproxyRule).
+ *
+ * ABI compatibility rule:
+ * The library uses {@link size} to determine which fields can be safely read.
+ * If {@link size} is smaller than the minimum size required by the current API, the function
+ * returns {@link OH_TRAFFICFILTER_ERROR_INVALID_PARAM}. If {@link size} is larger than the
+ * size known by the library, the extra fields are ignored. Newly added fields in future
+ * versions should remain zero-initialized when not used.
+ *
+ * @since 26.1.0
+ */
+typedef struct OH_TrafficFilter_UdpTproxyRule {
+    /**
+     * @brief the actual size of the structure allocated by the caller.
+     * @since 26.1.0
+     */
+    uint32_t size;
+    /**
+     * @brief Priority (smaller number means higher priority)
+     * @since 26.1.0
+     */
+    uint32_t priority;
+    /**
+     * @brief Hook point (only PREROUTING and OUTPUT are supported)
+     * @since 26.1.0
+     */
+    OH_TrafficFilter_HookPoint hookPoint;
+    /**
+     * @brief Source IP match condition
+     * @since 26.1.0
+     */
+    OH_TrafficFilter_IPMatch srcIp;
+    /**
+     * @brief Source port match condition
+     * @since 26.1.0
+     */
+    OH_TrafficFilter_PortMatch srcPort;
+    /**
+     * @brief Destination IP match condition
+     * @since 26.1.0
+     */
+    OH_TrafficFilter_IPMatch dstIp;
+    /**
+     * @brief Destination port match condition
+     * @since 26.1.0
+     */
+    OH_TrafficFilter_PortMatch dstPort;
+    /**
+     * @brief Inbound interface match condition
+     * @since 26.1.0
+     */
+    OH_TrafficFilter_InterfaceMatch inInterface;
+    /**
+     * @brief Outbound interface match condition (only valid on OUTPUT hook)
+     * @since 26.1.0
+     */
+    OH_TrafficFilter_InterfaceMatch outInterface;
+    /**
+     * @brief Start value of the app UID range (UINT32_MAX means any UID, only valid on OUTPUT hook)
+     * @since 26.1.0
+     */
+    uint32_t uidStart;
+    /**
+     * @brief End value of the app UID range (UINT32_MAX means any UID)
+     * @since 26.1.0
+     */
+    uint32_t uidEnd;
+    /**
+     * @brief Source MAC address match (valid only when srcMacEnabled is non-zero, only valid on PREROUTING hook)
+     * @since 26.1.0
+     */
+    uint8_t srcMac[6];
+    /**
+     * @brief Whether source MAC match is enabled (0 means disabled)
+     * @since 26.1.0
+     */
+    uint8_t srcMacEnabled;
+    /**
+     * @brief TPROXY listening port (0 means SA auto-allocates)
+     * @since 26.1.0
+     */
+    uint16_t tproxyLocalPort;
+    /**
+     * @brief TPROXY resource index (0 means SA auto-allocates; valid range is 1-255).
+     * The raw fwmark is derived internally. Legacy raw fwmark values in the TPROXY mark
+     * segment are also accepted for compatibility.
+     * @since 26.1.0
+     */
+    uint32_t tproxyMark;
+    /**
+     * @brief TPROXY policy routing table index (0 means SA auto-allocates; valid range is 1-255).
+     * The raw table ID is derived internally. Legacy raw table IDs (900-1155) are also
+     * accepted for compatibility.
+     * @since 26.1.0
+     */
+    uint32_t tproxyTableId;
+} OH_TrafficFilter_UdpTproxyRule;
+
+/**
  * @brief Traffic redirection rule.
  *
  * Defines a TCP traffic redirection rule to redirect matched traffic to the specified proxy server.
@@ -1074,35 +1178,6 @@ typedef struct OH_TrafficFilter_RedirectRule {
      * @since 26.0.0
      */
     uint16_t proxyPort;
-    /**
-     * @brief Source MAC address match (valid only when srcMacEnabled is non-zero)
-     * @since 26.1.0
-     */
-    uint8_t srcMac[6];
-    /**
-     * @brief Whether source MAC match is enabled (0 means disabled)
-     * @since 26.1.0
-     */
-    uint8_t srcMacEnabled;
-    /**
-     * @brief TPROXY listening port (valid only when size covers this field; 0 means SA auto-allocates)
-     * @since 26.1.0
-     */
-    uint16_t tproxyLocalPort;
-    /**
-     * @brief TPROXY resource index (0 means SA auto-allocates; valid range is 1-255).
-     * The raw fwmark is derived internally. Legacy raw fwmark values in the TPROXY mark
-     * segment are also accepted for compatibility.
-     * @since 26.1.0
-     */
-    uint32_t tproxyMark;
-    /**
-     * @brief TPROXY policy routing table index (0 means SA auto-allocates; valid range is 1-255).
-     * The raw table ID is derived internally. Legacy raw table IDs (900-1155) are also
-     * accepted for compatibility.
-     * @since 26.1.0
-     */
-    uint32_t tproxyTableId;
 } OH_TrafficFilter_RedirectRule;
 
 #ifdef __cplusplus
