@@ -146,22 +146,20 @@ bool TproxyResourceAllocator::IsPreferredTableIdValid(uint32_t tableId)
     return tableId >= TABLE_ID_BASE && tableId < TABLE_ID_BASE + TABLE_ID_MAX_COUNT;
 }
 
+/* 对外仅接受 0（自动分配）或 1~255 逻辑编号*/
 bool TproxyResourceAllocator::NormalizeRequestedIds(uint32_t &mark, uint32_t &tableId)
 {
     if (mark != 0) {
-        if (mark <= MARK_MAX_COUNT) {
-            mark <<= MARK_BIT_SHIFT;
-        } else if ((mark & ~MARK_MASK) != 0) {
+        if (mark > MARK_MAX_COUNT) {
             return false;
         }
+        mark <<= MARK_BIT_SHIFT;
     }
     if (tableId != 0) {
-        constexpr uint32_t maxIndex = TABLE_ID_MAX_COUNT - 1;
-        if (tableId <= maxIndex) {
-            tableId = TABLE_ID_BASE + tableId - 1;
-        } else if (tableId < TABLE_ID_BASE || tableId >= TABLE_ID_BASE + TABLE_ID_MAX_COUNT) {
+        if (tableId > TABLE_ID_MAX_COUNT - 1) {
             return false;
         }
+        tableId = TABLE_ID_BASE + tableId - 1;
     }
     return true;
 }
