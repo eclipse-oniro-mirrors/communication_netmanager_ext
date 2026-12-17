@@ -20,6 +20,7 @@
 
 #include "errorcode_convertor.h"
 #include "hisysevent.h"
+#include "ipc_skeleton.h"
 #include "netmgr_ext_log_wrapper.h"
 #include "system_ability_definition.h"
 #include "iservice_registry.h"
@@ -63,6 +64,27 @@ void SendRequestEvent(const EventInfo &eventInfo)
     }
 }
 
+void SendDiscoverStartEvent(const std::string &serviceType, int32_t err)
+{
+    EventInfo eventInfo;
+    eventInfo.type = static_cast<int32_t>(IMdnsServiceIpcCode::COMMAND_START_DISCOVER_SERVICE);
+    eventInfo.data = serviceType;
+    eventInfo.errorType = err;
+    SendRequestEvent(eventInfo);
+}
+
+bool IsValidCallback(const sptr<IDiscoveryCallback> &cb)
+{
+    if (cb == nullptr) {
+        return false;
+    }
+    // LCOV_EXCL_START
+    if (cb->AsObject() == nullptr) {
+        return false;
+    }
+    // LCOV_EXCL_STOP
+    return true;
+}
 } // namespace
 
 const bool REGISTER_LOCAL_RESULT_MDNS =
@@ -220,17 +242,19 @@ void MDnsService::OnServiceRemoteDied(const wptr<IRemoteObject> &remoteObject)
     UnRegisterService(cb);
 }
 
-void MDnsService::AddClientDeathRecipient(const sptr<IDiscoveryCallback> &cb)
+bool MDnsService::AddClientDeathRecipient(const sptr<IDiscoveryCallback> &cb)
 {
-    // LCOV_EXCL_START
-    if (deathRecipient_ == nullptr || cb == nullptr) {
-        NETMGR_EXT_LOG_E("mdns_log deathRecipient or cb is null");
-        return;
+    if (deathRecipient_ == nullptr) {
+        NETMGR_EXT_LOG_E("mdns_log deathRecipient is null");
+        return false;
     }
-    // LCOV_EXCL_STOP
+    if (!IsValidCallback(cb)) {
+        NETMGR_EXT_LOG_E("mdns_log cb is null");
+        return false;
+    }
     if (!cb->AsObject()->AddDeathRecipient(deathRecipient_)) {
         NETMGR_EXT_LOG_E("mdns_log AddClientDeathRecipient failed");
-        return;
+        return false;
     }
     std::lock_guard<std::mutex> autoLock(remoteMutex_);
     auto iter =
@@ -240,36 +264,47 @@ void MDnsService::AddClientDeathRecipient(const sptr<IDiscoveryCallback> &cb)
     if (iter == remoteCallback_.cend()) {
         remoteCallback_.emplace_back(cb);
     }
+    return true;
+}
+
+bool MDnsService::EraseClientDeathRecipient(const sptr<IDiscoveryCallback> &cb, bool unload)
+{
+    if (!IsValidCallback(cb)) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> autoLock(remoteMutex_);
+        auto iter =
+            std::find_if(remoteCallback_.cbegin(), remoteCallback_.cend(),
+            [&cb](const sptr<IDiscoveryCallback> &item) {
+                return item->AsObject().GetRefPtr() == cb->AsObject().GetRefPtr();
+            });
+        if (iter == remoteCallback_.cend()) {
+            return false;
+        }
+        if (deathRecipient_ != nullptr) {
+            cb->AsObject()->RemoveDeathRecipient(deathRecipient_);
+        }
+        remoteCallback_.erase(iter);
+        if (!unload || !remoteCallback_.empty()) {
+            return true;
+        }
+    }
+    UnloadSystemAbility();
+    return true;
 }
 
 void MDnsService::RemoveClientDeathRecipient(const sptr<IDiscoveryCallback> &cb)
 {
-    // LCOV_EXCL_START
-    if (cb == nullptr) {
-        NETMGR_EXT_LOG_E("callback is nullptr");
-        return;
-    }
-    // LCOV_EXCL_STOP
-    {
-        std::lock_guard<std::mutex> autoLock(remoteMutex_);
-        auto iter =
-            std::find_if(remoteCallback_.cbegin(), remoteCallback_.cend(), [&cb](const sptr<IDiscoveryCallback> &item) {
-                return item->AsObject().GetRefPtr() == cb->AsObject().GetRefPtr();
-            });
-        if (iter == remoteCallback_.cend()) {
-            return;
-        }
-        cb->AsObject()->RemoveDeathRecipient(deathRecipient_);
-        remoteCallback_.erase(iter);
-        if (!remoteCallback_.empty()) {
-            return;
-        }
-    }
-    UnloadSystemAbility();
+    (void)EraseClientDeathRecipient(cb, true);
 }
 
 void MDnsService::RemoveALLClientDeathRecipient()
 {
+    {
+        std::lock_guard<std::mutex> ownerLock(discoverOpMutex_);
+        discoveryOwners_.clear();
+    }
     std::lock_guard<std::mutex> autoLock(remoteMutex_);
     for (auto &item : remoteCallback_) {
         item->AsObject()->RemoveDeathRecipient(deathRecipient_);
@@ -340,24 +375,103 @@ void MDnsService::RemoveALLServiceDeathRecipient()
 
 int32_t MDnsService::StartDiscoverService(const std::string &serviceType, const sptr<IDiscoveryCallback> &cb)
 {
-    int32_t err = MDnsManager::GetInstance().StartDiscoverService(serviceType, cb);
-    if (err != NETMANAGER_EXT_SUCCESS) {
-        NETMGR_EXT_LOG_E("mdns_log manager call failed, error code: [%{public}d]", err);
+    if (!IsValidCallback(cb)) {
+        NETMGR_EXT_LOG_E("mdns_log callback is nullptr");
+        SendDiscoverStartEvent(serviceType, NET_MDNS_ERR_ILLEGAL_ARGUMENT);
+        return NET_MDNS_ERR_ILLEGAL_ARGUMENT;
     }
-    EventInfo eventInfo;
-    eventInfo.type = static_cast<int32_t>(IMdnsServiceIpcCode::COMMAND_START_DISCOVER_SERVICE);
-    eventInfo.data = serviceType;
-    eventInfo.errorType = err;
-    SendRequestEvent(eventInfo);
-    AddClientDeathRecipient(cb);
+    int32_t uid = static_cast<int32_t>(IPCSkeleton::GetCallingUid());
+    int32_t err = NETMANAGER_EXT_SUCCESS;
+    bool overLimit = false;
+    {
+        std::lock_guard<std::mutex> guard(discoverOpMutex_);
+        auto key = std::make_pair(uid, serviceType);
+        auto iter = discoveryOwners_.find(key);
+        if (iter == discoveryOwners_.end()) {
+            size_t ownerCount = 0;
+            for (const auto &owner : discoveryOwners_) {
+                if (owner.first.first == uid) {
+                    ++ownerCount;
+                }
+            }
+            if (ownerCount >= MDNS_MAX_DISCOVERY_TYPES_PER_UID) {
+                NETMGR_EXT_LOG_W("mdns_log discovery type count of uid reached limit, serviceType: [%{public}s]",
+                    serviceType.c_str());
+                overLimit = true;
+            }
+        }
+        if (!overLimit) {
+            // Validate before touching state so a failed request keeps the old registration intact.
+            err = MDnsManager::GetInstance().CheckStartDiscoverService(serviceType, cb);
+        }
+        sptr<IDiscoveryCallback> replacedCb = nullptr;
+        if (!overLimit && err == NETMANAGER_EXT_SUCCESS && iter != discoveryOwners_.end() &&
+            iter->second->AsObject().GetRefPtr() != cb->AsObject().GetRefPtr()) {
+            replacedCb = iter->second;
+            discoveryOwners_.erase(iter);
+            MDnsManager::GetInstance().EraseDiscoverService(replacedCb);
+            (void)EraseClientDeathRecipient(replacedCb, false);
+        }
+        if (!overLimit && err == NETMANAGER_EXT_SUCCESS) {
+            err = MDnsManager::GetInstance().StartDiscoverService(serviceType, cb);
+            if (err == NETMANAGER_EXT_SUCCESS && !AddClientDeathRecipient(cb)) {
+                NETMGR_EXT_LOG_E("mdns_log add client death recipient failed");
+                MDnsManager::GetInstance().EraseDiscoverService(cb);
+                err = NET_MDNS_ERR_UNKNOWN;
+            }
+            if (err == NETMANAGER_EXT_SUCCESS) {
+                discoveryOwners_[key] = cb;
+            } else {
+                NETMGR_EXT_LOG_E("mdns_log manager call failed, error code: [%{public}d]", err);
+                if (replacedCb != nullptr) {
+                    // LCOV_EXCL_START
+                    if (MDnsManager::GetInstance().StartDiscoverService(serviceType, replacedCb) !=
+                        NETMANAGER_EXT_SUCCESS) {
+                        NETMGR_EXT_LOG_E("mdns_log restore replaced callback failed");
+                        SendDiscoverStartEvent(serviceType, err);
+                        return err;
+                    }
+                    // LCOV_EXCL_STOP
+                    discoveryOwners_[key] = replacedCb;
+                    (void)AddClientDeathRecipient(replacedCb);
+                }
+            }
+        }
+    }
+    if (overLimit) {
+        // Keep silent-success semantics for compatibility (no new error code),
+        // but record a fault event so the drop is observable.
+        SendDiscoverStartEvent(serviceType, NETMANAGER_EXT_ERR_OPERATION_FAILED);
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    SendDiscoverStartEvent(serviceType, err);
     return err;
 }
 
 int32_t MDnsService::StopDiscoverService(const sptr<IDiscoveryCallback> &cb)
 {
-    int32_t err = MDnsManager::GetInstance().StopDiscoverService(cb);
+    std::vector<MDnsServiceInfo> lostInfos;
+    int32_t err = NETMANAGER_EXT_SUCCESS;
+    {
+        // Owner removal and manager/protocol removal must be one atomic step against concurrent Start,
+        // and no callback / IPC is allowed while holding discoverOpMutex_.
+        std::lock_guard<std::mutex> guard(discoverOpMutex_);
+        if (IsValidCallback(cb)) {
+            auto iter = std::find_if(discoveryOwners_.begin(), discoveryOwners_.end(),
+                [&cb](const std::pair<const std::pair<int32_t, std::string>, sptr<IDiscoveryCallback>> &item) {
+                    return item.second->AsObject().GetRefPtr() == cb->AsObject().GetRefPtr();
+                });
+            if (iter != discoveryOwners_.end()) {
+                discoveryOwners_.erase(iter);
+            }
+        }
+        err = MDnsManager::GetInstance().StopDiscoverServiceAtomic(cb, lostInfos);
+    }
     if (err != NETMANAGER_EXT_SUCCESS) {
         NETMGR_EXT_LOG_E("mdns_log manager call failed, error code: [%{public}d]", err);
+    }
+    for (const auto &info : lostInfos) {
+        cb->HandleServiceLost(info, NETMANAGER_EXT_SUCCESS);
     }
     EventInfo eventInfo;
     eventInfo.type = static_cast<int32_t>(IMdnsServiceIpcCode::COMMAND_STOP_DISCOVER_SERVICE);

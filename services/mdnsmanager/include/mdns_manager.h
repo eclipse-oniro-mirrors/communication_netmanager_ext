@@ -20,6 +20,7 @@
 #include <map>
 #include <string>
 #include <shared_mutex>
+#include <vector>
 
 #include "parcel.h"
 
@@ -42,6 +43,12 @@ public:
 
     int32_t StartDiscoverService(const std::string &serviceType, const sptr<IDiscoveryCallback> &cb);
     int32_t StopDiscoverService(const sptr<IDiscoveryCallback> &cb);
+    // Predicate and precheck of StartDiscoverService (no state mutation).
+    int32_t CheckStartDiscoverService(const std::string &serviceType, const sptr<IDiscoveryCallback> &cb);
+    // Remove a discovery registration without notifying the old callback.
+    int32_t EraseDiscoverService(const sptr<IDiscoveryCallback> &cb);
+    // Atomically remove a registration and collect lost results; the caller notifies after unlock.
+    int32_t StopDiscoverServiceAtomic(const sptr<IDiscoveryCallback> &cb, std::vector<MDnsServiceInfo> &lostInfos);
 
     int32_t ResolveService(const MDnsServiceInfo &serviceInfo, const sptr<IResolveCallback> &cb);
 

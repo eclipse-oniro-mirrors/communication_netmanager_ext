@@ -75,7 +75,9 @@ void MDnsClientResume::RestartDiscoverService()
         auto proxy = DelayedSingleton<MDnsClient>::GetInstance()->GetProxy();
         NETMGR_EXT_LOG_W("Get proxy %{public}s, count: %{public}u", proxy == nullptr ? "failed" : "success", count);
         if (proxy != nullptr) {
-            auto ret = DelayedSingleton<MDnsClient>::GetInstance()->StartDiscoverService(value, key);
+            // Replay the existing dispatcher directly to the server: do not go through
+            // MDnsClient::StartDiscoverService, which would treat it as a second local callback.
+            auto ret = proxy->StartDiscoverService(value, key);
             if (ret != NETMANAGER_EXT_SUCCESS) {
                 NETMGR_EXT_LOG_E("RestartDiscoverService error, errorCode: %{public}d", ret);
             }

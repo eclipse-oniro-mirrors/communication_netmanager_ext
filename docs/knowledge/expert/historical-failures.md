@@ -71,6 +71,12 @@
 - ✅ 修复落点：`frameworks/native/netvpnclient/src/networkvpn_client.cpp`（`SubscribeSystemAbility:153`/`OnAddSystemAbility:167`）。
 - 验证要点：重启 SA 后回调仍然可达。
 
+### DTS2026121027981 — mDNS discovery 回调无上限注册 + GC 不注销（CWE-400）
+- ❌ 现象：反复 `createDiscoveryService` + `startSearchingMDNS` 并 GC JS 对象，服务端 `discoveryMap_`/`remoteCallback_`/`taskOnChange_` 无上限累积，`remoteCallback_` 非空使 `MDnsService::OnIdle` 拒绝卸载；绕过 client 直连 IPC 亦可刷注册。
+- 根因：JS finalizer 只删本地实例不调 `StopDiscoverService`；服务端无条件靠调用方 cb 计数；失败注册也入 `remoteCallback_`。
+- ✅ 修复落点：`services/mdnsmanager/src/mdns_service.cpp`（按 (uid,serviceType) 覆盖 + uid 级 type 配额 `MDNS_MAX_DISCOVERY_TYPES_PER_UID=64` + 失败注册不滞留 + `RemoveClientDeathRecipientNoUnload`）、`mdns_manager.cpp`（`EraseDiscoverService`）、`mdns_protocol_impl.cpp`（`StopCbMapSilently`）；`frameworks/native/mdnsclient/src/mdns_client.cpp`（进程内按 type 统一代理 + 本地扇出 + 2204003/2204002 语义本地保持）；`frameworks/js/napi/mdns/src/mdns_module.cpp`（finalizer 补 `StopDiscoverService`）。
+- 验证要点：`mdns_manager_test` 新增 `DiscoveryOverwriteByUidTest`/`DiscoveryTypeLimitByUidTest`/`DiscoveryInvalidTypeNoTrackTest`/`StartDiscoverDuplicateTest001`、`mdns_protocol_test` 新增 `StopCbMapSilentlyTest001`；安全约束：上限执行点必须在服务端（client/NAPI 可被直连 IPC 绕过），超限采用静默覆盖/截断以避免新增错误码的兼容性问题。
+
 ## 3. 沉淀规则（红线）
 
 - ⛔ 禁止删除/注释失败测试让构建变绿；新修复**必须**带上可复现用例（51e8b7d 是样板）。

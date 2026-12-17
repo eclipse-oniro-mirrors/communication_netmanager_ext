@@ -1109,5 +1109,29 @@ int32_t MDnsProtocolImpl::StopCbMap(const std::string &serviceType)
     }
     return NETMANAGER_SUCCESS;
 }
+
+std::vector<MDnsServiceInfo> MDnsProtocolImpl::StopCbMapSilentlyCollect(const std::string &serviceType)
+{
+    NETMGR_EXT_LOG_D("mdns_log StopCbMapSilentlyCollect");
+    std::vector<MDnsServiceInfo> lostInfos;
+    std::lock_guard<std::recursive_mutex> guard(mutex_);
+    std::string name = Decorated(serviceType);
+    auto it = browserMap_.find(name);
+    if (it != browserMap_.end()) {
+        for (const auto &res : it->second) {
+            lostInfos.emplace_back(ConvertResultToInfo(res));
+        }
+        browserMap_.erase(it);
+    }
+    nameCbMap_.erase(name);
+    taskOnChange_.erase(name);
+    return lostInfos;
+}
+
+int32_t MDnsProtocolImpl::StopCbMapSilently(const std::string &serviceType)
+{
+    (void)StopCbMapSilentlyCollect(serviceType);
+    return NETMANAGER_SUCCESS;
+}
 } // namespace NetManagerStandard
 } // namespace OHOS

@@ -25,6 +25,7 @@
 #define protected public
 #endif
 
+#include "ipc_skeleton.h"
 #include "mdns_client.h"
 #include "mdns_client_resume.h"
 #include "mdns_common.h"
@@ -158,6 +159,35 @@ public:
     }
     MDnsServiceInfo expected_;
 };
+
+class MDnsDeathAwareDiscoveryCallback : public MockIDiscoveryCallbackTest {
+public:
+    bool AddDeathRecipient(const sptr<IRemoteObject::DeathRecipient> &recipient) override
+    {
+        (void)recipient;
+        return true;
+    }
+    bool RemoveDeathRecipient(const sptr<IRemoteObject::DeathRecipient> &recipient) override
+    {
+        (void)recipient;
+        return true;
+    }
+};
+
+class MDnsTestDeathRecipient : public IRemoteObject::DeathRecipient {
+public:
+    void OnRemoteDied(const wptr<IRemoteObject> &remote) override
+    {
+        (void)remote;
+    }
+};
+
+void EnsureServiceDeathRecipient(const std::shared_ptr<MDnsService> &service)
+{
+    if (service->deathRecipient_ == nullptr) {
+        service->deathRecipient_ = sptr<IRemoteObject::DeathRecipient>(new (std::nothrow) MDnsTestDeathRecipient());
+    }
+}
 
 class MDnsCountingDiscoveryCallback : public DiscoveryCallbackStub {
 public:
@@ -2188,6 +2218,382 @@ HWTEST_F(MDnsProtocolImplTest, DecoratedTest008, TestSize.Level1)
     std::string serviceName = "MyService._http._tcp";
     std::string result = mDnsProtocolImpl->Decorated(serviceName);
     EXPECT_EQ(result, "MyService._http._tcp.local");
+}
+
+HWTEST_F(MDnsProtocolImplTest, StopCbMapSilentlyTest001, TestSize.Level1)
+{
+    auto mDnsProtocolImpl = std::make_shared<MDnsProtocolImpl>();
+    mDnsProtocolImpl->Init();
+    mDnsProtocolImpl->browserMap_.clear();
+    mDnsProtocolImpl->taskOnChange_.clear();
+    sptr<IDiscoveryCallback> cb = new (std::nothrow) MockIDiscoveryCallbackTest();
+    ASSERT_NE(cb, nullptr);
+    std::string serviceType = "_silent._tcp";
+    EXPECT_TRUE(mDnsProtocolImpl->DiscoveryFromNet(serviceType, cb));
+    std::string decoratedName = mDnsProtocolImpl->Decorated(serviceType);
+    EXPECT_EQ(mDnsProtocolImpl->nameCbMap_.count(decoratedName), 1u);
+    EXPECT_EQ(mDnsProtocolImpl->taskOnChange_.count(decoratedName), 1u);
+    EXPECT_EQ(mDnsProtocolImpl->browserMap_.count(decoratedName), 1u);
+    EXPECT_EQ(mDnsProtocolImpl->StopCbMapSilently(serviceType), NETMANAGER_SUCCESS);
+    EXPECT_EQ(mDnsProtocolImpl->nameCbMap_.count(decoratedName), 0u);
+    EXPECT_EQ(mDnsProtocolImpl->taskOnChange_.count(decoratedName), 0u);
+    EXPECT_EQ(mDnsProtocolImpl->browserMap_.count(decoratedName), 0u);
+    auto emptyInfos = mDnsProtocolImpl->StopCbMapSilentlyCollect("_none._tcp");
+    EXPECT_TRUE(emptyInfos.empty());
+}
+
+HWTEST_F(MDnsServiceTest, DiscoveryOverwriteByUidTest, TestSize.Level1)
+{
+    auto service = DelayedSingleton<MDnsService>::GetInstance();
+    ASSERT_NE(service, nullptr);
+    EnsureServiceDeathRecipient(service);
+    std::string serviceType = "_owt1._tcp";
+    sptr<IDiscoveryCallback> cb1 = new (std::nothrow) MDnsDeathAwareDiscoveryCallback();
+    sptr<IDiscoveryCallback> cb2 = new (std::nothrow) MDnsDeathAwareDiscoveryCallback();
+    ASSERT_NE(cb1, nullptr);
+    ASSERT_NE(cb2, nullptr);
+    ASSERT_EQ(service->StartDiscoverService(serviceType, cb1), NETMANAGER_EXT_SUCCESS);
+    size_t managerBefore = MDnsManager::GetInstance().discoveryMap_.size();
+    size_t ownerBefore = service->discoveryOwners_.size();
+    EXPECT_EQ(MDnsManager::GetInstance().discoveryMap_.count(cb1), 1u);
+    EXPECT_EQ(service->StartDiscoverService(serviceType, cb2), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(MDnsManager::GetInstance().discoveryMap_.size(), managerBefore);
+    EXPECT_EQ(MDnsManager::GetInstance().discoveryMap_.count(cb1), 0u);
+    EXPECT_EQ(MDnsManager::GetInstance().discoveryMap_.count(cb2), 1u);
+    EXPECT_EQ(service->discoveryOwners_.size(), ownerBefore);
+    std::string decorated = MDnsManager::GetInstance().impl_->Decorated(serviceType);
+    EXPECT_EQ(MDnsManager::GetInstance().impl_->nameCbMap_.count(decorated), 1u);
+    EXPECT_EQ(MDnsManager::GetInstance().impl_->taskOnChange_.count(decorated), 1u);
+    EXPECT_EQ(service->StopDiscoverService(cb2), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(service->StopDiscoverService(cb1), NET_MDNS_ERR_CALLBACK_NOT_FOUND);
+    EXPECT_EQ(MDnsManager::GetInstance().discoveryMap_.size(), managerBefore - 1);
+    EXPECT_EQ(service->discoveryOwners_.size(), ownerBefore - 1);
+}
+
+HWTEST_F(MDnsServiceTest, DiscoveryTypeLimitByUidTest, TestSize.Level1)
+{
+    auto service = DelayedSingleton<MDnsService>::GetInstance();
+    ASSERT_NE(service, nullptr);
+    EnsureServiceDeathRecipient(service);
+    int32_t uid = static_cast<int32_t>(IPCSkeleton::GetCallingUid());
+    size_t uidCount = 0;
+    for (const auto &owner : service->discoveryOwners_)
+    {
+        if (owner.first.first == uid)
+        {
+            uidCount++;
+        }
+    }
+    std::vector<sptr<IDiscoveryCallback>> cbs;
+    size_t need = (uidCount < MDNS_MAX_DISCOVERY_TYPES_PER_UID) ? (MDNS_MAX_DISCOVERY_TYPES_PER_UID - uidCount) : 0;
+    for (size_t i = 0; i < need; ++i)
+    {
+        sptr<IDiscoveryCallback> cb = new (std::nothrow) MDnsDeathAwareDiscoveryCallback();
+        std::string serviceType = "_lt" + std::to_string(i) + "._tcp";
+        ASSERT_EQ(service->StartDiscoverService(serviceType, cb), NETMANAGER_EXT_SUCCESS);
+        cbs.emplace_back(cb);
+    }
+    size_t ownerBefore = service->discoveryOwners_.size();
+    size_t managerBefore = MDnsManager::GetInstance().discoveryMap_.size();
+    sptr<IDiscoveryCallback> cbExtra = new (std::nothrow) MDnsDeathAwareDiscoveryCallback();
+    EXPECT_EQ(service->StartDiscoverService("_ltover._tcp", cbExtra), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(service->discoveryOwners_.size(), ownerBefore);
+    EXPECT_EQ(MDnsManager::GetInstance().discoveryMap_.size(), managerBefore);
+    EXPECT_EQ(MDnsManager::GetInstance().discoveryMap_.count(cbExtra), 0u);
+    for (const auto &cb : cbs)
+    {
+        EXPECT_EQ(service->StopDiscoverService(cb), NETMANAGER_EXT_SUCCESS);
+    }
+    EXPECT_EQ(service->discoveryOwners_.size(), uidCount);
+}
+
+HWTEST_F(MDnsServiceTest, DiscoveryInvalidTypeNoTrackTest, TestSize.Level1)
+{
+    auto service = DelayedSingleton<MDnsService>::GetInstance();
+    ASSERT_NE(service, nullptr);
+    sptr<IDiscoveryCallback> cb = new (std::nothrow) MockIDiscoveryCallbackTest();
+    ASSERT_NE(cb, nullptr);
+    size_t ownerBefore = service->discoveryOwners_.size();
+    size_t managerBefore = MDnsManager::GetInstance().discoveryMap_.size();
+    EXPECT_EQ(service->StartDiscoverService("test", cb), NET_MDNS_ERR_ILLEGAL_ARGUMENT);
+    EXPECT_EQ(service->discoveryOwners_.size(), ownerBefore);
+    EXPECT_EQ(MDnsManager::GetInstance().discoveryMap_.size(), managerBefore);
+}
+
+class MockMdnsServiceProxy : public IMdnsService
+{
+public:
+    ErrCode RegisterService(const MDnsServiceInfo &serviceInfo, const sptr<IRegistrationCallback> &cb) override
+    {
+        (void)serviceInfo;
+        (void)cb;
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    ErrCode UnRegisterService(const sptr<IRegistrationCallback> &cb) override
+    {
+        (void)cb;
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    ErrCode StartDiscoverService(const std::string &serviceType, const sptr<IDiscoveryCallback> &cb) override
+    {
+        (void)serviceType;
+        (void)cb;
+        return startRet_;
+    }
+    ErrCode StopDiscoverService(const sptr<IDiscoveryCallback> &cb) override
+    {
+        (void)cb;
+        return stopRet_;
+    }
+    ErrCode ResolveService(const MDnsServiceInfo &serviceInfo, const sptr<IResolveCallback> &cb) override
+    {
+        (void)serviceInfo;
+        (void)cb;
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    sptr<IRemoteObject> AsObject() override
+    {
+        return nullptr;
+    }
+    int32_t startRet_ = NETMANAGER_EXT_SUCCESS;
+    int32_t stopRet_ = NETMANAGER_EXT_SUCCESS;
+};
+
+HWTEST_F(MDnsClientTest, StartDiscoverDuplicateTest001, TestSize.Level1)
+{
+    sptr<MockMdnsServiceProxy> mock = sptr<MockMdnsServiceProxy>::MakeSptr();
+    MDnsClient client;
+    client.mdnsService_ = sptr<IMdnsService>(mock);
+    std::string serviceType = "_dupck._tcp";
+    sptr<IDiscoveryCallback> cb1 = new (std::nothrow) MockIDiscoveryCallbackTest();
+    sptr<IDiscoveryCallback> cb2 = new (std::nothrow) MockIDiscoveryCallbackTest();
+    ASSERT_NE(cb1, nullptr);
+    ASSERT_NE(cb2, nullptr);
+    ASSERT_EQ(client.StartDiscoverService(serviceType, cb1), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(client.StartDiscoverService(serviceType, cb1), NET_MDNS_ERR_CALLBACK_DUPLICATED);
+    EXPECT_EQ(client.StartDiscoverService(serviceType, cb2), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(client.StopDiscoverService(cb1), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(client.StopDiscoverService(cb1), NET_MDNS_ERR_CALLBACK_NOT_FOUND);
+    EXPECT_EQ(client.StopDiscoverService(cb2), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(client.StopDiscoverService(cb2), NET_MDNS_ERR_CALLBACK_NOT_FOUND);
+}
+
+HWTEST_F(MDnsClientTest, StartDiscoverProxyErrorTest, TestSize.Level1)
+{
+    sptr<MockMdnsServiceProxy> mock = sptr<MockMdnsServiceProxy>::MakeSptr();
+    mock->startRet_ = NETMANAGER_EXT_ERR_OPERATION_FAILED;
+    MDnsClient localClient;
+    localClient.mdnsService_ = sptr<IMdnsService>(mock);
+    sptr<IDiscoveryCallback> cb = new (std::nothrow) MockIDiscoveryCallbackTest();
+    ASSERT_NE(cb, nullptr);
+    EXPECT_EQ(localClient.StartDiscoverService("_mockfail._tcp", cb), NETMANAGER_EXT_ERR_OPERATION_FAILED);
+}
+
+HWTEST_F(MDnsClientTest, StopDiscoverServerNotFoundTest, TestSize.Level1)
+{
+    sptr<IDiscoveryCallback> cb = new (std::nothrow) MockIDiscoveryCallbackTest();
+    ASSERT_NE(cb, nullptr);
+    sptr<MockMdnsServiceProxy> startMock = sptr<MockMdnsServiceProxy>::MakeSptr();
+    MDnsClient starter;
+    starter.mdnsService_ = sptr<IMdnsService>(startMock);
+    ASSERT_EQ(starter.StartDiscoverService("_srvnf._tcp", cb), NETMANAGER_EXT_SUCCESS);
+    sptr<MockMdnsServiceProxy> mock = sptr<MockMdnsServiceProxy>::MakeSptr();
+    mock->stopRet_ = NET_MDNS_ERR_CALLBACK_NOT_FOUND;
+    MDnsClient localClient;
+    localClient.mdnsService_ = sptr<IMdnsService>(mock);
+    EXPECT_EQ(localClient.StopDiscoverService(cb), NET_MDNS_ERR_CALLBACK_NOT_FOUND);
+    EXPECT_EQ(localClient.StopDiscoverService(cb), NET_MDNS_ERR_CALLBACK_NOT_FOUND);
+}
+
+HWTEST_F(MDnsClientTest, StopDiscoverProxyNullTest, TestSize.Level1)
+{
+    std::string serviceType = "_noproxy._tcp";
+    sptr<IDiscoveryCallback> cb = new (std::nothrow) MockIDiscoveryCallbackTest();
+    ASSERT_NE(cb, nullptr);
+    sptr<MockMdnsServiceProxy> startMock = sptr<MockMdnsServiceProxy>::MakeSptr();
+    MDnsClient starter;
+    starter.mdnsService_ = sptr<IMdnsService>(startMock);
+    ASSERT_EQ(starter.StartDiscoverService(serviceType, cb), NETMANAGER_EXT_SUCCESS);
+    MDnsClient localClient;
+    EXPECT_EQ(localClient.StopDiscoverService(cb), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(localClient.StopDiscoverService(cb), NET_MDNS_ERR_CALLBACK_NOT_FOUND);
+}
+
+HWTEST_F(MDnsClientTest, StopDiscoverRetryOnFailTest, TestSize.Level1)
+{
+    std::string serviceType = "_stoperr._tcp";
+    sptr<IDiscoveryCallback> cb = new (std::nothrow) MockIDiscoveryCallbackTest();
+    ASSERT_NE(cb, nullptr);
+    sptr<MockMdnsServiceProxy> startMock = sptr<MockMdnsServiceProxy>::MakeSptr();
+    MDnsClient starter;
+    starter.mdnsService_ = sptr<IMdnsService>(startMock);
+    ASSERT_EQ(starter.StartDiscoverService(serviceType, cb), NETMANAGER_EXT_SUCCESS);
+    sptr<MockMdnsServiceProxy> mock = sptr<MockMdnsServiceProxy>::MakeSptr();
+    mock->stopRet_ = NETMANAGER_EXT_ERR_OPERATION_FAILED;
+    MDnsClient localClient;
+    localClient.mdnsService_ = sptr<IMdnsService>(mock);
+    EXPECT_EQ(localClient.StopDiscoverService(cb), NETMANAGER_EXT_ERR_OPERATION_FAILED);
+    mock->stopRet_ = NETMANAGER_EXT_SUCCESS;
+    EXPECT_EQ(localClient.StopDiscoverService(cb), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(localClient.StopDiscoverService(cb), NET_MDNS_ERR_CALLBACK_NOT_FOUND);
+}
+
+HWTEST_F(MDnsServiceTest, DiscoveryStartNullCallbackTest, TestSize.Level1)
+{
+    auto service = DelayedSingleton<MDnsService>::GetInstance();
+    ASSERT_NE(service, nullptr);
+    EXPECT_EQ(service->StartDiscoverService("_nullcb._tcp", nullptr), NET_MDNS_ERR_ILLEGAL_ARGUMENT);
+    EXPECT_EQ(service->StopDiscoverService(nullptr), NET_MDNS_ERR_ILLEGAL_ARGUMENT);
+}
+
+HWTEST_F(MDnsServiceTest, DiscoveryDuplicateCallbackTest, TestSize.Level1)
+{
+    auto service = DelayedSingleton<MDnsService>::GetInstance();
+    ASSERT_NE(service, nullptr);
+    EnsureServiceDeathRecipient(service);
+    std::string serviceType = "_dupsrv._tcp";
+    sptr<IDiscoveryCallback> cb = new (std::nothrow) MDnsDeathAwareDiscoveryCallback();
+    ASSERT_NE(cb, nullptr);
+    ASSERT_EQ(service->StartDiscoverService(serviceType, cb), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(service->StartDiscoverService(serviceType, cb), NET_MDNS_ERR_CALLBACK_DUPLICATED);
+    EXPECT_EQ(service->StartDiscoverService("_dupsrv2._tcp", cb), NET_MDNS_ERR_CALLBACK_DUPLICATED);
+    EXPECT_EQ(service->StopDiscoverService(cb), NETMANAGER_EXT_SUCCESS);
+}
+
+HWTEST_F(MDnsServiceTest, DiscoveryDeathRecipientFailRollbackTest, TestSize.Level1)
+{
+    auto service = DelayedSingleton<MDnsService>::GetInstance();
+    ASSERT_NE(service, nullptr);
+    EnsureServiceDeathRecipient(service);
+    std::string serviceType = "_drf._tcp";
+    sptr<IDiscoveryCallback> cbFail = new (std::nothrow) MockIDiscoveryCallbackTest();
+    ASSERT_NE(cbFail, nullptr);
+    size_t ownerBefore = service->discoveryOwners_.size();
+    EXPECT_EQ(service->StartDiscoverService(serviceType, cbFail), NET_MDNS_ERR_UNKNOWN);
+    EXPECT_EQ(service->discoveryOwners_.size(), ownerBefore);
+    EXPECT_EQ(MDnsManager::GetInstance().discoveryMap_.count(cbFail), 0u);
+    std::string decorated = MDnsManager::GetInstance().impl_->Decorated(serviceType);
+    EXPECT_EQ(MDnsManager::GetInstance().impl_->nameCbMap_.count(decorated), 0u);
+
+    std::string serviceType2 = "_drf2._tcp";
+    sptr<IDiscoveryCallback> cbOld = new (std::nothrow) MDnsDeathAwareDiscoveryCallback();
+    ASSERT_NE(cbOld, nullptr);
+    ASSERT_EQ(service->StartDiscoverService(serviceType2, cbOld), NETMANAGER_EXT_SUCCESS);
+    sptr<IDiscoveryCallback> cbFail2 = new (std::nothrow) MockIDiscoveryCallbackTest();
+    ASSERT_NE(cbFail2, nullptr);
+    EXPECT_EQ(service->StartDiscoverService(serviceType2, cbFail2), NET_MDNS_ERR_UNKNOWN);
+    auto key = std::make_pair(static_cast<int32_t>(IPCSkeleton::GetCallingUid()), serviceType2);
+    auto ownerIter = service->discoveryOwners_.find(key);
+    ASSERT_NE(ownerIter, service->discoveryOwners_.end());
+    EXPECT_EQ(ownerIter->second, cbOld);
+    EXPECT_EQ(MDnsManager::GetInstance().discoveryMap_.count(cbOld), 1u);
+    EXPECT_EQ(MDnsManager::GetInstance().discoveryMap_.count(cbFail2), 0u);
+    EXPECT_EQ(service->StopDiscoverService(cbOld), NETMANAGER_EXT_SUCCESS);
+}
+
+HWTEST_F(MDnsServiceTest, DiscoveryStopNotifyLostTest, TestSize.Level1)
+{
+    auto service = DelayedSingleton<MDnsService>::GetInstance();
+    ASSERT_NE(service, nullptr);
+    EnsureServiceDeathRecipient(service);
+    std::string serviceType = "_lostnotify._tcp";
+    sptr<IDiscoveryCallback> cb = new (std::nothrow) MDnsDeathAwareDiscoveryCallback();
+    ASSERT_NE(cb, nullptr);
+    ASSERT_EQ(service->StartDiscoverService(serviceType, cb), NETMANAGER_EXT_SUCCESS);
+    std::string decorated = MDnsManager::GetInstance().impl_->Decorated(serviceType);
+    MDnsProtocolImpl::Result res;
+    res.serviceName = "svc";
+    res.serviceType = serviceType;
+    MDnsManager::GetInstance().impl_->browserMap_[decorated].emplace_back(res);
+    EXPECT_EQ(service->StopDiscoverService(cb), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(MDnsManager::GetInstance().impl_->browserMap_.count(decorated), 0u);
+}
+
+HWTEST_F(MDnsServiceTest, DeathRecipientHelperTest, TestSize.Level1)
+{
+    auto service = DelayedSingleton<MDnsService>::GetInstance();
+    ASSERT_NE(service, nullptr);
+    EnsureServiceDeathRecipient(service);
+    sptr<IDiscoveryCallback> cb = new (std::nothrow) MDnsDeathAwareDiscoveryCallback();
+    ASSERT_NE(cb, nullptr);
+    EXPECT_FALSE(service->AddClientDeathRecipient(nullptr));
+    EXPECT_TRUE(service->AddClientDeathRecipient(cb));
+    EXPECT_TRUE(service->AddClientDeathRecipient(cb));
+    EXPECT_TRUE(service->EraseClientDeathRecipient(cb, true));
+    EXPECT_FALSE(service->EraseClientDeathRecipient(cb, true));
+    EXPECT_FALSE(service->EraseClientDeathRecipient(nullptr, true));
+    EXPECT_FALSE(service->EraseClientDeathRecipient(nullptr, false));
+
+    auto oldDeathRecipient = service->deathRecipient_;
+    service->deathRecipient_ = nullptr;
+    EXPECT_FALSE(service->AddClientDeathRecipient(cb));
+    service->remoteCallback_.emplace_back(cb);
+    EXPECT_TRUE(service->EraseClientDeathRecipient(cb, false));
+    sptr<IDiscoveryCallback> cb2 = new (std::nothrow) MDnsDeathAwareDiscoveryCallback();
+    ASSERT_NE(cb2, nullptr);
+    service->remoteCallback_.emplace_back(cb);
+    service->remoteCallback_.emplace_back(cb2);
+    EXPECT_TRUE(service->EraseClientDeathRecipient(cb, true));
+    EXPECT_TRUE(service->EraseClientDeathRecipient(cb2, true));
+    service->deathRecipient_ = oldDeathRecipient;
+}
+
+HWTEST_F(MDnsServerTest, DiscoveryManagerBranchTest, TestSize.Level1)
+{
+    auto &manager = MDnsManager::GetInstance();
+    sptr<IDiscoveryCallback> cb = new (std::nothrow) MDnsDeathAwareDiscoveryCallback();
+    ASSERT_NE(cb, nullptr);
+    EXPECT_EQ(manager.CheckStartDiscoverService("_chk._tcp", nullptr), NET_MDNS_ERR_ILLEGAL_ARGUMENT);
+    EXPECT_EQ(manager.CheckStartDiscoverService("test", cb), NET_MDNS_ERR_ILLEGAL_ARGUMENT);
+    EXPECT_EQ(manager.CheckStartDiscoverService("_chk._tcp", cb), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(manager.StartDiscoverService("_chk._tcp", cb), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(manager.CheckStartDiscoverService("_chk._tcp", cb), NET_MDNS_ERR_CALLBACK_DUPLICATED);
+    EXPECT_EQ(manager.StartDiscoverService("_chk._tcp", cb), NET_MDNS_ERR_CALLBACK_DUPLICATED);
+    EXPECT_EQ(manager.EraseDiscoverService(cb), NETMANAGER_SUCCESS);
+    EXPECT_EQ(manager.EraseDiscoverService(cb), NET_MDNS_ERR_CALLBACK_NOT_FOUND);
+    EXPECT_EQ(manager.EraseDiscoverService(nullptr), NET_MDNS_ERR_ILLEGAL_ARGUMENT);
+    std::vector<MDnsServiceInfo> lostInfos;
+    EXPECT_EQ(manager.StopDiscoverServiceAtomic(cb, lostInfos), NET_MDNS_ERR_CALLBACK_NOT_FOUND);
+    EXPECT_EQ(manager.StopDiscoverServiceAtomic(nullptr, lostInfos), NET_MDNS_ERR_ILLEGAL_ARGUMENT);
+    std::string oldDomain = manager.impl_->config_.topDomain;
+    manager.impl_->config_.topDomain = std::string(300, 'd');
+    EXPECT_EQ(manager.CheckStartDiscoverService("_chk2._tcp", cb), NET_MDNS_ERR_ILLEGAL_ARGUMENT);
+    manager.impl_->config_.topDomain = oldDomain;
+}
+
+HWTEST_F(MDnsClientTest, StartDiscoverConcurrentTest001, TestSize.Level1)
+{
+    sptr<MockMdnsServiceProxy> mock = sptr<MockMdnsServiceProxy>::MakeSptr();
+    MDnsClient localClient;
+    localClient.mdnsService_ = sptr<IMdnsService>(mock);
+    MDnsClient *client = &localClient;
+    std::string serviceType = "_concur._tcp";
+    const int threadNum = 8;
+    std::vector<sptr<IDiscoveryCallback>> cbs;
+    std::vector<int32_t> rets(threadNum, NETMANAGER_EXT_ERR_INTERNAL);
+    for (int i = 0; i < threadNum; ++i)
+    {
+        cbs.emplace_back(new (std::nothrow) MockIDiscoveryCallbackTest());
+    }
+    std::vector<std::thread> threads;
+    for (int i = 0; i < threadNum; ++i)
+    {
+        threads.emplace_back([client, &serviceType, &cbs, &rets, i]()
+                             { rets[i] = client->StartDiscoverService(serviceType, cbs[i]); });
+    }
+    for (auto &thread : threads)
+    {
+        thread.join();
+    }
+    for (int i = 0; i < threadNum; ++i)
+    {
+        EXPECT_EQ(rets[i], NETMANAGER_EXT_SUCCESS);
+    }
+    for (int i = 0; i < threadNum; ++i)
+    {
+        EXPECT_EQ(client->StopDiscoverService(cbs[i]), NETMANAGER_EXT_SUCCESS);
+    }
+    EXPECT_EQ(client->StopDiscoverService(cbs[0]), NET_MDNS_ERR_CALLBACK_NOT_FOUND);
 }
 } // namespace NetManagerStandard
 } // namespace OHOS
