@@ -930,18 +930,6 @@ int32_t NetworkVpnService::UpdateVpnConfig(const VpnConfigRawData &configData, u
         NETMGR_EXT_LOG_E("UpdateVpnConfig config data or update mask is invalid");
         return NETMANAGER_EXT_ERR_INVALID_PARAMETER;
     }
-    std::string vpnBundleName = GetBundleName();
-    if (!CheckSystemCall(vpnBundleName)) {
-        return NETMANAGER_EXT_ERR_NOT_SYSTEM_CALL;
-    }
-    if (!CheckVpnPermission(vpnBundleName)) {
-        return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
-    }
-    if (OHOS::system::GetBoolParameter("persist.edm.vpn_disable", false)) {
-        NETMGR_EXT_LOG_E("persist.edm.vpn_disable disallowed updating vpn");
-        return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
-    }
-
     std::unique_lock<ffrt::shared_mutex> lock(netVpnMutex_);
     auto target = GetUpdateVpnTarget(config);
     int32_t ret = ValidateUpdateVpnTarget(target);

@@ -100,12 +100,6 @@ public:
     bool IsConfigUpdateSupported() const override { return false; }
 };
 
-inline void RestoreToken(uint64_t tokenId)
-{
-    SetSelfTokenID(tokenId);
-    OHOS::Security::AccessToken::AccessTokenKit::ReloadNativeTokenInfo();
-}
-
 class MockExtendedVpnCtl : public ExtendedVpnCtl {
 public:
     using ExtendedVpnCtl::ExtendedVpnCtl;
