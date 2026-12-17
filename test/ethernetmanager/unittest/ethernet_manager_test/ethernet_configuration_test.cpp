@@ -587,6 +587,36 @@ HWTEST_F(EthernetConfigurationTest, ConvertJsonToConfigurationLanMode, TestSize.
     cJSON_Delete(json);
 }
 
+HWTEST_F(EthernetConfigurationTest, ConvertJsonToConfigurationNonStringField, TestSize.Level1)
+{
+    EthernetConfiguration ethernetConfiguration;
+    cJSON *json = cJSON_CreateObject();
+    cJSON_AddNumberToObject(json, "ip", 123);
+    cJSON_AddStringToObject(json, "route", "192.168.1.0");
+    cJSON_AddStringToObject(json, "gateway", "192.168.1.254");
+    cJSON_AddStringToObject(json, "netmask", "255.255.255.0");
+    cJSON_AddStringToObject(json, "dns", "8.8.8.8");
+    cJSON_AddStringToObject(json, "routeMask", "255.255.255.0");
+    auto result = ethernetConfiguration.ConvertJsonToConfiguration(json, false);
+    EXPECT_EQ(result, nullptr);
+    cJSON_Delete(json);
+}
+
+HWTEST_F(EthernetConfigurationTest, ConvertJsonToConfigurationNonStringRouteMask, TestSize.Level1)
+{
+    EthernetConfiguration ethernetConfiguration;
+    cJSON *json = cJSON_CreateObject();
+    cJSON_AddStringToObject(json, "ip", "192.168.1.1");
+    cJSON_AddStringToObject(json, "route", "192.168.1.0");
+    cJSON_AddStringToObject(json, "gateway", "192.168.1.254");
+    cJSON_AddStringToObject(json, "netmask", "255.255.255.0");
+    cJSON_AddStringToObject(json, "dns", "8.8.8.8");
+    cJSON_AddNumberToObject(json, "routeMask", 123);
+    auto result = ethernetConfiguration.ConvertJsonToConfiguration(json, false);
+    EXPECT_EQ(result, nullptr);
+    cJSON_Delete(json);
+}
+
 HWTEST_F(EthernetConfigurationTest, ReadEthernetInterfacesNonStringIface, TestSize.Level1)
 {
     EthernetConfiguration ethernetConfiguration;
