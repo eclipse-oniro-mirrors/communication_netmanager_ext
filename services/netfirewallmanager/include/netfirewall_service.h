@@ -78,6 +78,9 @@ public:
      * @return Returns 0 success. Otherwise fail
      */
     int32_t SetNetFirewallPolicy(const int32_t userId, const sptr<NetFirewallPolicy> &status) override;
+    // Watermark restore retry policy, shared with the unit tests so the bound cannot drift.
+    static constexpr int64_t WATER_MARK_RESTORE_DELAY_TIME_US = 1000000L;
+    static constexpr int32_t WATER_MARK_RESTORE_MAX_ATTEMPTS = 3;
     int32_t SetNetworkWaterMark(const int32_t mark) override;
 
     /**
@@ -276,6 +279,8 @@ private:
 
     void InitServiceHandler();
 
+    void InitWaterMarkHandler();
+
     void InitQueryNetFirewallRules();
 
     std::string GetServiceState();
@@ -306,8 +311,13 @@ private:
 private:
     // Re-applies the last accepted watermark after netsysnative restarted.
     void RestoreNetworkWaterMark();
+    void RestoreNetworkWaterMarkInner(int32_t attempt, uint64_t generation);
 
     static std::shared_ptr<ffrt::queue> ffrtServiceHandler_;
+    // Dedicated serial queue for watermark IPCs. The service queue also carries long delayed tasks
+    // (InitQueryUserId retries after 300s), and a serial queue runs delayed tasks in order, so a
+    // waiter on that queue could block far longer than the IPC itself.
+    static std::shared_ptr<ffrt::queue> waterMarkHandler_;
     std::atomic<uint64_t> currentSetRuleSecond_ = 0;
     std::atomic<int64_t> lastRulePushResult_ = -1;
     std::atomic<uint64_t> serviceSpendTime_ = 0;
@@ -315,11 +325,16 @@ private:
     // last watermark accepted from the caller, -1 means it was never set. It is re-applied when
     // netsysnative comes back so the watermark does not silently disappear after a crash.
     std::atomic<int32_t> lastWaterMark_ = -1;
+    std::atomic<uint64_t> waterMarkGeneration_ = 0;
+    // Retry delay of the restore chain. A member instead of the constant alone so a unit test can
+    // shrink it and drive the same state machine without paying the production delay.
+    std::atomic<int64_t> waterMarkRestoreDelayUs_ = WATER_MARK_RESTORE_DELAY_TIME_US;
     std::atomic<ServiceRunningState> state_;
     bool isServicePublished_ = false;
     bool hasSaRemoved_ = false;
     std::shared_ptr<ReceiveMessage> subscriber_ = nullptr;
     mutable std::mutex saMutex_;
+    static std::once_flag waterMarkOnceFlag_;
     SpaceType currentSpaceType_ = SpaceType::UNKNOWN;
     std::mutex spaceTypeMutex_;
 };

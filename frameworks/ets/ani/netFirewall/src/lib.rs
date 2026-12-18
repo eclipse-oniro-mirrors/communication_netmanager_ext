@@ -19,6 +19,7 @@ mod wrapper;
 ani_rs::ani_constructor! {
     namespace "@ohos.net.netFirewall.netFirewall"
     [
+        "setNetworkWaterMark": net_firewall::set_network_water_mark,
         "setNetFirewallPolicySync": net_firewall::set_net_firewall_policy,
         "getNetFirewallPolicySync": net_firewall::get_net_firewall_policy,
         "addNetFirewallRuleSync": net_firewall::add_net_firewall_rule,

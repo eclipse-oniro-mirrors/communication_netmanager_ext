@@ -72,8 +72,8 @@ napi_value SetNetFirewallPolicy(napi_env env, napi_callback_info info)
 
 static void ThrowWaterMarkError(napi_env env, int32_t errorCode)
 {
+    int32_t napiCode = NormalizeWaterMarkErrorCode(errorCode);
     NetBaseErrorCodeConvertor convertor;
-    int32_t napiCode = errorCode;
     std::string errorMsg = convertor.ConvertErrorCode(napiCode);
     (void)napi_throw_business_error(env, napiCode, errorMsg.c_str());
 }
@@ -89,12 +89,22 @@ napi_value SetNetworkWaterMark(napi_env env, napi_callback_info info)
         return NapiUtils::GetUndefined(env);
     }
 
-    int32_t mark = NapiUtils::GetInt32FromValue(env, argv[0]);
-    if (mark < NETWORK_WATER_MARK_MIN || mark > NETWORK_WATER_MARK_DISABLED) {
-        NETMANAGER_EXT_LOGE("SetNetworkWaterMark invalid mark=%{public}d, expect [0, 8]", mark);
+    double rawMark = 0;
+    napi_status getMarkStatus = napi_get_value_double(env, argv[0], &rawMark);
+    if (getMarkStatus != napi_ok) {
+        NETMANAGER_EXT_LOGE("SetNetworkWaterMark failed to read mark, status=%{public}d",
+            static_cast<int32_t>(getMarkStatus));
         ThrowWaterMarkError(env, FIREWALL_ERR_INVALID_PARAMETER);
         return NapiUtils::GetUndefined(env);
     }
+    if (!IsValidWaterMarkValue(rawMark)) {
+        NETMANAGER_EXT_LOGE(
+            "SetNetworkWaterMark invalid rawMark=%{public}f, expect an integer in [%{public}d, %{public}d]",
+            rawMark, NETWORK_WATER_MARK_MIN, NETWORK_WATER_MARK_DISABLED);
+        ThrowWaterMarkError(env, FIREWALL_ERR_INVALID_PARAMETER);
+        return NapiUtils::GetUndefined(env);
+    }
+    int32_t mark = static_cast<int32_t>(rawMark);
     int32_t ret = NetFirewallClient::GetInstance().SetNetworkWaterMark(mark);
     if (ret != FIREWALL_SUCCESS) {
         NETMANAGER_EXT_LOGE("SetNetworkWaterMark error, mark=%{public}d, errorCode: %{public}d", mark, ret);

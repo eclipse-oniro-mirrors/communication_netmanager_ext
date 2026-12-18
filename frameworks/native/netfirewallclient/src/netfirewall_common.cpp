@@ -14,8 +14,10 @@
  */
 
 #include <cctype>
+#include <cmath>
 #include <sstream>
 
+#include "net_manager_constants.h"
 #include "netmgr_ext_log_wrapper.h"
 #include "refbase.h"
 #include "netfirewall_common.h"
@@ -1298,6 +1300,34 @@ sptr<TrafficFilterPacketRule> TrafficFilterPacketRule::Unmarshalling(Parcel &par
         return nullptr;
     }
     return ptr;
+}
+
+int32_t NormalizeWaterMarkErrorCode(int32_t errorCode)
+{
+    // This common source is also built with the firewall feature off. The base constants are always
+    // defined and have the same values as the FIREWALL_* aliases used by the public API contract.
+    switch (errorCode) {
+        case NETMANAGER_SUCCESS:
+        case NETMANAGER_ERR_PERMISSION_DENIED:
+        case NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED:
+        case NETMANAGER_ERR_INVALID_PARAMETER:
+        case NETMANAGER_ERR_OPERATION_FAILED:
+        case NETMANAGER_ERR_INTERNAL:
+            return errorCode;
+        default:
+            // Transport failures such as ERR_DEAD_OBJECT or GET_PROXY_FAIL are not part of the
+            // documented API contract. Keep the raw code in the log for fault location.
+            NETMGR_EXT_LOG_W("NormalizeWaterMarkErrorCode undocumented errorCode=%{public}d", errorCode);
+            return NETMANAGER_ERR_OPERATION_FAILED;
+    }
+}
+
+bool IsValidWaterMarkValue(double rawValue)
+{
+    if (!std::isfinite(rawValue) || std::trunc(rawValue) != rawValue) {
+        return false;
+    }
+    return rawValue >= NETWORK_WATER_MARK_MIN && rawValue <= NETWORK_WATER_MARK_DISABLED;
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

@@ -71,6 +71,15 @@ const std::string NET_FIREWALL_ORDER_TYPE = "orderType";
 const std::string NET_FIREWALL_TOTAL_PAGE = "totalPage";
 const std::string NET_FIREWALL_PAGE_DATA = "data";
 }
+
+// Folds transport and undocumented error codes into the error set declared by @ohos.net.netFirewall,
+// so the NAPI and the ANI binding expose the same contract to ArkTS callers.
+int32_t NormalizeWaterMarkErrorCode(int32_t errorCode);
+
+// Accepts only the documented integer range [NETWORK_WATER_MARK_MIN, NETWORK_WATER_MARK_DISABLED].
+// NaN, Infinity and fractional values are rejected here, before any cast to int32_t.
+bool IsValidWaterMarkValue(double rawValue);
+
 // Traffic filter related constants
 constexpr uint8_t NETTRAFFICFILTER_IP_ADDRLEN = 16;
 constexpr uint8_t NETTRAFFICFILTER_MAX_MULTI_IP_COUNT = 16;

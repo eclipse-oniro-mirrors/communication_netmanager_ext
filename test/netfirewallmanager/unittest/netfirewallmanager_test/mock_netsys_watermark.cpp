@@ -15,6 +15,8 @@
 
 #include "mock_netsys_watermark.h"
 
+#include <atomic>
+
 #include "netsys_controller.h"
 
 // In this test binary NetsysController is a null service (the UT build defines NETMANAGER_TEST, so
@@ -32,12 +34,12 @@ extern "C" int32_t WrapNetsysControllerSetNetworkWaterMark(
 namespace OHOS {
 namespace NetManagerStandard {
 namespace {
-// The unit tests drive these cases serially (single-threaded only), so no lock is needed here.
-bool g_waterMarkMocked = false;
-int32_t g_waterMarkResult = 0;
-// last mark the service pushed down, and how many times it was pushed
-int32_t g_waterMarkLastMark = -1;
-int32_t g_waterMarkCalls = 0;
+// Watermark restore retries run asynchronously on the watermark FFRT queue.
+std::atomic<bool> g_waterMarkMocked = false;
+std::atomic<int32_t> g_waterMarkResult = 0;
+std::atomic<int32_t> g_waterMarkLastMark = -1;
+std::atomic<int32_t> g_waterMarkCalls = 0;
+std::atomic<int32_t> g_waterMarkSuccessCalls = 0;
 } // namespace
 
 void SetMockNetworkWaterMarkResult(int32_t result)
@@ -52,32 +54,41 @@ void ResetMockNetworkWaterMark()
     g_waterMarkResult = 0;
     g_waterMarkLastMark = -1;
     g_waterMarkCalls = 0;
+    g_waterMarkSuccessCalls = 0;
 }
 
 bool IsMockNetworkWaterMarkActive()
 {
-    return g_waterMarkMocked;
+    return g_waterMarkMocked.load();
 }
 
 int32_t GetMockNetworkWaterMarkResult()
 {
-    return g_waterMarkResult;
+    return g_waterMarkResult.load();
 }
 
 int32_t GetMockNetworkWaterMarkLastMark()
 {
-    return g_waterMarkLastMark;
+    return g_waterMarkLastMark.load();
 }
 
 int32_t GetMockNetworkWaterMarkCallCount()
 {
-    return g_waterMarkCalls;
+    return g_waterMarkCalls.load();
 }
 
-void RecordMockNetworkWaterMarkCall(int32_t mark)
+int32_t GetMockNetworkWaterMarkSuccessCount()
+{
+    return g_waterMarkSuccessCalls.load();
+}
+
+void RecordMockNetworkWaterMarkCall(int32_t mark, int32_t result)
 {
     g_waterMarkLastMark = mark;
     ++g_waterMarkCalls;
+    if (result == NETMANAGER_SUCCESS) {
+        ++g_waterMarkSuccessCalls;
+    }
 }
 } // namespace NetManagerStandard
 } // namespace OHOS
@@ -88,8 +99,11 @@ int32_t WrapNetsysControllerSetNetworkWaterMark(
     OHOS::NetManagerStandard::NetsysController *controller, int32_t mark)
 {
     if (OHOS::NetManagerStandard::IsMockNetworkWaterMarkActive()) {
-        OHOS::NetManagerStandard::RecordMockNetworkWaterMarkCall(mark);
-        return OHOS::NetManagerStandard::GetMockNetworkWaterMarkResult();
+        // Read the mocked result once: the success counter and the return value must describe the
+        // same push even if another thread switches the result between two loads.
+        const int32_t result = OHOS::NetManagerStandard::GetMockNetworkWaterMarkResult();
+        OHOS::NetManagerStandard::RecordMockNetworkWaterMarkCall(mark, result);
+        return result;
     }
     return RealNetsysControllerSetNetworkWaterMark(controller, mark);
 }

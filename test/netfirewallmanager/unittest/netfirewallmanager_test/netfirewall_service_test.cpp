@@ -15,6 +15,9 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <thread>
+
 #include "gtest/gtest-message.h"
 #include "gtest/gtest-test-part.h"
 #include "gtest/hwext/gtest-ext.h"
@@ -73,6 +76,52 @@ constexpr uint32_t TEST_PRIORITY = 100;
 constexpr uint16_t RULE_PORT = 8080;
 constexpr uint32_t TEST_COPY_LEN = 65535;
 constexpr uint32_t TEST_NFQUEUE_LEN = 1024;
+// The retry bound comes from the service itself; only the shortened test delay is local.
+constexpr int32_t WATER_MARK_RESTORE_TEST_DELAY_MS = 20;
+constexpr int32_t WATER_MARK_RETRY_SETTLE_MARGIN_MS = 100;
+constexpr int32_t WATER_MARK_CALL_WAIT_TIMEOUT_MS = 4000;
+constexpr int32_t WATER_MARK_CALL_WAIT_INTERVAL_MS = 20;
+constexpr int32_t WATER_MARK_CALL_STABLE_ROUNDS = 2;
+
+bool WaitForWaterMarkCallCount(int32_t expectedCount)
+{
+    constexpr auto timeout = std::chrono::milliseconds(WATER_MARK_CALL_WAIT_TIMEOUT_MS);
+    constexpr auto interval = std::chrono::milliseconds(WATER_MARK_CALL_WAIT_INTERVAL_MS);
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+    int32_t stableRounds = 0;
+    while (std::chrono::steady_clock::now() < deadline) {
+        int32_t callCount = GetMockNetworkWaterMarkCallCount();
+        if (callCount > expectedCount) {
+            return false;
+        }
+        stableRounds = callCount == expectedCount ? stableRounds + 1 : 0;
+        if (stableRounds >= WATER_MARK_CALL_STABLE_ROUNDS) {
+            return true;
+        }
+        std::this_thread::sleep_for(interval);
+    }
+    return false;
+}
+
+// A failed retry increments the total call count as well, so recovery must be proven by the success
+// counter; otherwise a test can pass without any successful push.
+bool WaitForWaterMarkSuccessCount(int32_t expectedCount)
+{
+    constexpr auto timeout = std::chrono::milliseconds(WATER_MARK_CALL_WAIT_TIMEOUT_MS);
+    constexpr auto interval = std::chrono::milliseconds(WATER_MARK_CALL_WAIT_INTERVAL_MS);
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        int32_t successCount = GetMockNetworkWaterMarkSuccessCount();
+        if (successCount > expectedCount) {
+            return false;
+        }
+        if (successCount == expectedCount) {
+            return true;
+        }
+        std::this_thread::sleep_for(interval);
+    }
+    return false;
+}
 
 std::vector<NetFirewallIpParam> GetIpList(const std::string &addressStart)
 {
@@ -201,9 +250,24 @@ void NetFirewallServiceTest::SetUpTestCase() {}
 
 void NetFirewallServiceTest::TearDownTestCase() {}
 
-void NetFirewallServiceTest::SetUp() {}
+void NetFirewallServiceTest::SetUp()
+{
+    // Shrink the restore retry delay: the retry cases then drive the same state machine without
+    // paying the production delay per attempt.
+    instance_->waterMarkRestoreDelayUs_ = static_cast<int64_t>(WATER_MARK_RESTORE_TEST_DELAY_MS) * 1000LL;
+}
 
-void NetFirewallServiceTest::TearDown() {}
+void NetFirewallServiceTest::TearDown()
+{
+    // Invalidate delayed retries before resetting the mock. The queue barrier also waits for a
+    // restore that already passed its generation check; later timers can only take the stale path.
+    instance_->waterMarkGeneration_++;
+    instance_->lastWaterMark_ = -1;
+    instance_->InitWaterMarkHandler();
+    auto barrier = instance_->waterMarkHandler_->submit_h([]() {});
+    instance_->waterMarkHandler_->wait(barrier);
+    ResetMockNetworkWaterMark();
+}
 
 /**
  * @tc.name: OnStart
@@ -2121,9 +2185,9 @@ HWTEST_F(NetFirewallServiceTest, SetNetworkWaterMark003, TestSize.Level1)
         }
     };
     NetsysServiceRestoreGuard guard;
-    EXPECT_EQ(instance_->SetNetworkWaterMark(0), NETSYS_NETSYSSERVICE_NULL);
-    EXPECT_EQ(instance_->SetNetworkWaterMark(3), NETSYS_NETSYSSERVICE_NULL);
-    EXPECT_EQ(instance_->SetNetworkWaterMark(8), NETSYS_NETSYSSERVICE_NULL);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(NETWORK_WATER_MARK_MIN), FIREWALL_ERR_OPERATION_FAILED);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(3), FIREWALL_ERR_OPERATION_FAILED);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(NETWORK_WATER_MARK_DISABLED), FIREWALL_ERR_OPERATION_FAILED);
 }
 
 HWTEST_F(NetFirewallServiceTest, SetNetworkWaterMark004, TestSize.Level1)
@@ -2132,6 +2196,8 @@ HWTEST_F(NetFirewallServiceTest, SetNetworkWaterMark004, TestSize.Level1)
     EXPECT_EQ(instance_->SetNetworkWaterMark(3), NETMANAGER_ERR_INTERNAL);
     SetMockNetworkWaterMarkResult(NETMANAGER_ERR_INVALID_PARAMETER);
     EXPECT_EQ(instance_->SetNetworkWaterMark(3), NETMANAGER_ERR_INVALID_PARAMETER);
+    SetMockNetworkWaterMarkResult(NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(3), NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED);
     SetMockNetworkWaterMarkResult(NETMANAGER_SUCCESS);
     EXPECT_EQ(instance_->SetNetworkWaterMark(3), FIREWALL_SUCCESS);
     ResetMockNetworkWaterMark();
@@ -2161,6 +2227,120 @@ HWTEST_F(NetFirewallServiceTest, RestoreNetworkWaterMarkAfterNativeRestart001, T
     instance_->lastWaterMark_ = -1;
     instance_->OnAddSystemAbility(COMM_NETSYS_NATIVE_SYS_ABILITY_ID, "");
     EXPECT_EQ(GetMockNetworkWaterMarkCallCount(), 0);
+    ResetMockNetworkWaterMark();
+}
+
+/**
+ * @tc.name: RestoreNetworkWaterMarkRetry001
+ * @tc.desc: A failed restore is retried on the FFRT queue and stops after a successful retry.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceTest, RestoreNetworkWaterMarkRetry001, TestSize.Level1)
+{
+    ResetMockNetworkWaterMark();
+    instance_->waterMarkGeneration_++;
+    instance_->lastWaterMark_ = -1;
+    SetMockNetworkWaterMarkResult(NETMANAGER_SUCCESS);
+    ASSERT_EQ(instance_->SetNetworkWaterMark(3), FIREWALL_SUCCESS);
+    int32_t callsBeforeRestore = GetMockNetworkWaterMarkCallCount();
+
+    SetMockNetworkWaterMarkResult(NETMANAGER_ERR_INTERNAL);
+    instance_->OnAddSystemAbility(COMM_NETSYS_NATIVE_SYS_ABILITY_ID, "");
+    EXPECT_EQ(GetMockNetworkWaterMarkCallCount(), callsBeforeRestore + 1);
+
+    int32_t successBeforeRetry = GetMockNetworkWaterMarkSuccessCount();
+    SetMockNetworkWaterMarkResult(NETMANAGER_SUCCESS);
+    ASSERT_TRUE(WaitForWaterMarkSuccessCount(successBeforeRetry + 1));
+    EXPECT_EQ(GetMockNetworkWaterMarkLastMark(), 3);
+    EXPECT_EQ(instance_->lastWaterMark_, 3);
+
+    // A successful retry ends the chain: no further push within one full retry period.
+    int32_t callsAfterSuccess = GetMockNetworkWaterMarkCallCount();
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds(WATER_MARK_RESTORE_TEST_DELAY_MS + WATER_MARK_RETRY_SETTLE_MARGIN_MS));
+    EXPECT_EQ(GetMockNetworkWaterMarkCallCount(), callsAfterSuccess);
+    ResetMockNetworkWaterMark();
+}
+
+/**
+ * @tc.name: RestoreNetworkWaterMarkRetryExhausted001
+ * @tc.desc: Restore stops after three failed attempts and does not schedule unbounded retries.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceTest, RestoreNetworkWaterMarkRetryExhausted001, TestSize.Level1)
+{
+    ResetMockNetworkWaterMark();
+    instance_->waterMarkGeneration_++;
+    instance_->lastWaterMark_ = -1;
+    SetMockNetworkWaterMarkResult(NETMANAGER_SUCCESS);
+    ASSERT_EQ(instance_->SetNetworkWaterMark(4), FIREWALL_SUCCESS);
+    int32_t callsBeforeRestore = GetMockNetworkWaterMarkCallCount();
+
+    SetMockNetworkWaterMarkResult(NETMANAGER_ERR_INTERNAL);
+    instance_->OnAddSystemAbility(COMM_NETSYS_NATIVE_SYS_ABILITY_ID, "");
+    ASSERT_TRUE(WaitForWaterMarkCallCount(callsBeforeRestore + NetFirewallService::WATER_MARK_RESTORE_MAX_ATTEMPTS));
+    EXPECT_EQ(GetMockNetworkWaterMarkCallCount(), callsBeforeRestore + NetFirewallService::WATER_MARK_RESTORE_MAX_ATTEMPTS);
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds(WATER_MARK_RESTORE_TEST_DELAY_MS + WATER_MARK_RETRY_SETTLE_MARGIN_MS));
+    EXPECT_EQ(GetMockNetworkWaterMarkCallCount(), callsBeforeRestore + NetFirewallService::WATER_MARK_RESTORE_MAX_ATTEMPTS);
+    ResetMockNetworkWaterMark();
+}
+
+/**
+ * @tc.name: RestoreNetworkWaterMarkNewSetCancelsRetry001
+ * @tc.desc: A successful new setting invalidates pending restores of the old generation.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceTest, RestoreNetworkWaterMarkNewSetCancelsRetry001, TestSize.Level1)
+{
+    ResetMockNetworkWaterMark();
+    instance_->waterMarkGeneration_++;
+    instance_->lastWaterMark_ = -1;
+    SetMockNetworkWaterMarkResult(NETMANAGER_SUCCESS);
+    ASSERT_EQ(instance_->SetNetworkWaterMark(2), FIREWALL_SUCCESS);
+
+    SetMockNetworkWaterMarkResult(NETMANAGER_ERR_INTERNAL);
+    instance_->OnAddSystemAbility(COMM_NETSYS_NATIVE_SYS_ABILITY_ID, "");
+    SetMockNetworkWaterMarkResult(NETMANAGER_SUCCESS);
+    ASSERT_EQ(instance_->SetNetworkWaterMark(6), FIREWALL_SUCCESS);
+    int32_t callsAfterSet = GetMockNetworkWaterMarkCallCount();
+
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds(WATER_MARK_RESTORE_TEST_DELAY_MS + WATER_MARK_RETRY_SETTLE_MARGIN_MS));
+    EXPECT_EQ(GetMockNetworkWaterMarkCallCount(), callsAfterSet);
+    EXPECT_EQ(GetMockNetworkWaterMarkLastMark(), 6);
+    EXPECT_EQ(instance_->lastWaterMark_, 6);
+    ResetMockNetworkWaterMark();
+}
+
+/**
+ * @tc.name: RestoreNetworkWaterMarkFailedSetKeepsRetry001
+ * @tc.desc: A failed set keeps the generation unchanged, so the pending restore is still retried.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetFirewallServiceTest, RestoreNetworkWaterMarkFailedSetKeepsRetry001, TestSize.Level1)
+{
+    ResetMockNetworkWaterMark();
+    instance_->waterMarkGeneration_++;
+    instance_->lastWaterMark_ = -1;
+    SetMockNetworkWaterMarkResult(NETMANAGER_SUCCESS);
+    ASSERT_EQ(instance_->SetNetworkWaterMark(3), FIREWALL_SUCCESS);
+    int32_t callsBeforeRestore = GetMockNetworkWaterMarkCallCount();
+
+    // The first restore attempt fails and schedules a delayed retry.
+    SetMockNetworkWaterMarkResult(NETMANAGER_ERR_INTERNAL);
+    instance_->OnAddSystemAbility(COMM_NETSYS_NATIVE_SYS_ABILITY_ID, "");
+    EXPECT_EQ(GetMockNetworkWaterMarkCallCount(), callsBeforeRestore + 1);
+
+    // A failed set must not invalidate the retry scheduled for the last accepted mark.
+    uint64_t generationBefore = instance_->waterMarkGeneration_.load();
+    ASSERT_EQ(instance_->SetNetworkWaterMark(3), FIREWALL_ERR_INTERNAL);
+    EXPECT_EQ(instance_->waterMarkGeneration_.load(), generationBefore);
+    int32_t successBeforeRetry = GetMockNetworkWaterMarkSuccessCount();
+    SetMockNetworkWaterMarkResult(NETMANAGER_SUCCESS);
+    ASSERT_TRUE(WaitForWaterMarkSuccessCount(successBeforeRetry + 1));
+    EXPECT_EQ(GetMockNetworkWaterMarkLastMark(), 3);
+    EXPECT_EQ(instance_->lastWaterMark_, 3);
     ResetMockNetworkWaterMark();
 }
 

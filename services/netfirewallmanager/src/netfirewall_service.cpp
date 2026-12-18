@@ -54,6 +54,8 @@ const bool REGISTER_LOCAL_RESULT_NETFIREWALL =
     SystemAbility::MakeAndRegisterAbility(DelayedSingleton<NetFirewallService>::GetInstance().get());
 
 std::shared_ptr<ffrt::queue> NetFirewallService::ffrtServiceHandler_;
+std::shared_ptr<ffrt::queue> NetFirewallService::waterMarkHandler_;
+std::once_flag NetFirewallService::waterMarkOnceFlag_;
 
 NetFirewallService::NetFirewallService() : SystemAbility(COMM_FIREWALL_MANAGER_SYS_ABILITY_ID, true)
 {
@@ -142,6 +144,15 @@ int32_t NetFirewallService::SetNetFirewallPolicy(const int32_t userId, const spt
     return ret;
 }
 
+namespace {
+// The queued task may outlive the caller's stack frame when ffrt::queue::wait does not complete
+// normally, so the result must live on the heap and the flags must be atomic.
+struct WaterMarkTaskResult {
+    std::atomic<bool> executed { false };
+    std::atomic<int32_t> ret { NETMANAGER_ERR_INTERNAL };
+};
+} // namespace
+
 int32_t NetFirewallService::SetNetworkWaterMark(const int32_t mark)
 {
     // mark: NETWORK_WATER_MARK_MIN..NETWORK_WATER_MARK_MAX enable the watermark,
@@ -150,14 +161,40 @@ int32_t NetFirewallService::SetNetworkWaterMark(const int32_t mark)
         NETMGR_EXT_LOG_E("SetNetworkWaterMark invalid mark=%{public}d", mark);
         return FIREWALL_ERR_INVALID_PARAMETER;
     }
-    int32_t ret = NetsysController::GetInstance().SetNetworkWaterMark(mark);
-    if (ret != NETMANAGER_SUCCESS) {
-        NETMGR_EXT_LOG_E("SetNetworkWaterMark failed, ret=%{public}d", ret);
-        return ret;
+    InitWaterMarkHandler();
+    auto handler = waterMarkHandler_;
+    if (handler == nullptr) {
+        NETMGR_EXT_LOG_E("SetNetworkWaterMark handler is null");
+        return FIREWALL_ERR_OPERATION_FAILED;
     }
-    // Remember the accepted value: netsysnative may restart and lose the bpf map state, the
-    // service re-applies it from OnAddSystemAbility() instead of leaving the watermark disabled.
-    lastWaterMark_ = mark;
+    auto result = std::make_shared<WaterMarkTaskResult>();
+    auto task = handler->submit_h([this, mark, result]() {
+        result->ret = NetsysController::GetInstance().SetNetworkWaterMark(mark);
+        if (result->ret.load() == NETMANAGER_SUCCESS) {
+            lastWaterMark_ = mark;
+            // Watermark IPCs are serialized on this queue, so increasing the generation after a
+            // successful IPC is enough to invalidate pending restores. A failed set keeps the
+            // generation unchanged so an in-flight restore can still re-apply the last value.
+            waterMarkGeneration_++;
+        }
+        // Published last: a caller that observes executed == true must also see the state above,
+        // otherwise a defensive wait timeout could report success while lastWaterMark_ is still the
+        // previous value and the next restore would re-apply the stale mark.
+        result->executed = true;
+    });
+    handler->wait(task);
+    if (!result->executed.load()) {
+        // the queue never ran the task, so ret still holds its sentinel: report it explicitly
+        // instead of letting the normal mapping hide a "task not executed" failure
+        NETMGR_EXT_LOG_E("SetNetworkWaterMark task was not executed on the watermark queue");
+        return FIREWALL_ERR_OPERATION_FAILED;
+    }
+    if (result->ret.load() != NETMANAGER_SUCCESS) {
+        NETMGR_EXT_LOG_E("SetNetworkWaterMark failed, ret=%{public}d", result->ret.load());
+        // single mapping point for the whole service: 801 stays visible as the docs require,
+        // NETMANAGER_ERR_INTERNAL maps to FIREWALL_ERR_INTERNAL, anything else to OPERATION_FAILED
+        return NormalizeWaterMarkErrorCode(result->ret.load());
+    }
     NETMGR_EXT_LOG_I("SetNetworkWaterMark success, mark=%{public}d", mark);
     return FIREWALL_SUCCESS;
 }
@@ -169,8 +206,49 @@ void NetFirewallService::RestoreNetworkWaterMark()
         // nothing was applied before, keep the watermark untouched
         return;
     }
+    InitWaterMarkHandler();
+    auto handler = waterMarkHandler_;
+    if (handler == nullptr) {
+        NETMGR_EXT_LOG_E("RestoreNetworkWaterMark handler is null");
+        return;
+    }
+    uint64_t generation = waterMarkGeneration_.load();
+    auto task = handler->submit_h([this, generation]() { RestoreNetworkWaterMarkInner(0, generation); });
+    handler->wait(task);
+}
+
+void NetFirewallService::RestoreNetworkWaterMarkInner(int32_t attempt, uint64_t generation)
+{
+    if (generation != waterMarkGeneration_.load()) {
+        NETMGR_EXT_LOG_I("skip stale network watermark restore");
+        return;
+    }
+    int32_t mark = lastWaterMark_.load();
+    if (mark < NETWORK_WATER_MARK_MIN || mark > NETWORK_WATER_MARK_DISABLED) {
+        return;
+    }
     int32_t ret = NetsysController::GetInstance().SetNetworkWaterMark(mark);
-    NETMGR_EXT_LOG_I("restore network watermark mark=%{public}d ret=%{public}d", mark, ret);
+    if (ret == NETMANAGER_SUCCESS) {
+        NETMGR_EXT_LOG_I("restore network watermark success, mark=%{public}d", mark);
+        return;
+    }
+    NETMGR_EXT_LOG_E("restore network watermark failed, mark=%{public}d ret=%{public}d attempt=%{public}d",
+        mark, ret, attempt + 1);
+    if (attempt + 1 >= WATER_MARK_RESTORE_MAX_ATTEMPTS) {
+        return;
+    }
+    // Do not put a delayed task directly on the serial watermark queue: its head-of-line wait would
+    // postpone unrelated work. The global timer only re-queues one restore when the delay expires.
+    ffrt::submit([this, attempt, generation]() {
+        InitWaterMarkHandler();
+        auto handler = waterMarkHandler_;
+        if (handler == nullptr) {
+            return;
+        }
+        handler->submit([this, attempt, generation]() {
+            RestoreNetworkWaterMarkInner(attempt + 1, generation);
+            }, ffrt::task_attr().name("RestoreNetworkWaterMark"));
+        }, ffrt::task_attr().delay(waterMarkRestoreDelayUs_.load()).name("ScheduleNetworkWaterMarkRestore"));
 }
 
 /**
@@ -432,13 +510,28 @@ void NetFirewallService::InitQueryNetFirewallRules()
 
 void NetFirewallService::InitServiceHandler()
 {
+    // ffrtServiceHandler_ is shared by every instance, so a per-instance mutex cannot protect it.
+    // The function-local static mutex serializes the init for all instances and avoids reusing
+    // saMutex_, which is held by unrelated OnStart/OnStop paths.
+    static std::mutex serviceHandlerMutex;
+    std::lock_guard<std::mutex> lock(serviceHandlerMutex);
     if (ffrtServiceHandler_ != nullptr) {
-        NETMGR_EXT_LOG_E("InitServiceHandler already init.");
         return;
     }
     ffrtServiceHandler_ =
         std::make_shared<ffrt::queue>("NetFirewallService", ffrt::queue_attr().qos(ffrt::qos_utility));
     NETMGR_EXT_LOG_I("InitServiceHandler succeeded.");
+}
+
+void NetFirewallService::InitWaterMarkHandler()
+{
+    // call_once publishes the queue to every caller: after this returns, waterMarkHandler_ is never
+    // written again, so the lock-free reads in Set/Restore/RestoreInner cannot race with the init.
+    std::call_once(waterMarkOnceFlag_, []() {
+        waterMarkHandler_ =
+            std::make_shared<ffrt::queue>("NetFirewallWaterMark", ffrt::queue_attr().qos(ffrt::qos_utility));
+        NETMGR_EXT_LOG_I("InitWaterMarkHandler succeeded.");
+    });
 }
 
 void NetFirewallService::OnStop()

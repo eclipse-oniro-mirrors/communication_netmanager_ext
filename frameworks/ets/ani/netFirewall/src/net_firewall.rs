@@ -21,6 +21,11 @@ fn convert_to_business_error(code: i32) -> BusinessError {
 }
 
 #[ani_rs::native]
+pub fn set_network_water_mark(mark: i32) -> Result<(), BusinessError> {
+    NetFirewallClient::set_network_water_mark(mark).map_err(convert_to_business_error)
+}
+
+#[ani_rs::native]
 pub fn set_net_firewall_policy(
     user_id: i32,
     policy: bridge::NetFirewallPolicy,

@@ -21,6 +21,7 @@
 
 #include "cxx.h"
 #include "netmgr_ext_log_wrapper.h"
+#include "net_firewall_watermark.h"
 #include "netfirewall_parcel.h"
 
 namespace OHOS {
