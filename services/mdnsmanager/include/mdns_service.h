@@ -18,8 +18,11 @@
 
 #include <cstdint>
 #include <iosfwd>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "refbase.h"
@@ -33,6 +36,8 @@
 
 namespace OHOS {
 namespace NetManagerStandard {
+
+constexpr size_t MDNS_MAX_DISCOVERY_TYPES_PER_UID = 64;
 
 class MDnsService : public SystemAbility, public MdnsServiceStub {
     DECLARE_DELAYED_SINGLETON(MDnsService)
@@ -94,8 +99,9 @@ private:
     };
     void OnRemoteDied(const wptr<IRemoteObject> &remoteObject);
     void OnServiceRemoteDied(const wptr<IRemoteObject> &remoteObject);
-    void AddClientDeathRecipient(const sptr<IDiscoveryCallback> &cb);
+    bool AddClientDeathRecipient(const sptr<IDiscoveryCallback> &cb);
     void RemoveClientDeathRecipient(const sptr<IDiscoveryCallback> &cb);
+    bool EraseClientDeathRecipient(const sptr<IDiscoveryCallback> &cb, bool unload);
     void AddServiceDeathRecipient(const sptr<IRegistrationCallback> &cb);
     void RemoveServiceDeathRecipient(const sptr<IRegistrationCallback> &cb);
     void UnloadSystemAbility();
@@ -103,6 +109,8 @@ private:
     void RemoveALLServiceDeathRecipient();
     std::mutex remoteMutex_;
     std::mutex serviceRemoteMutex_;
+    std::mutex discoverOpMutex_;
+    std::map<std::pair<int32_t, std::string>, sptr<IDiscoveryCallback>> discoveryOwners_;
     sptr<IRemoteObject::DeathRecipient> deathRecipient_ = nullptr;
     sptr<IRemoteObject::DeathRecipient> serviceDeathRecipient_ = nullptr;
     std::vector<sptr<IDiscoveryCallback>> remoteCallback_;

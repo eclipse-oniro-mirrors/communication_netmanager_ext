@@ -15,11 +15,17 @@
 
 #include "mdns_client.h"
 
+#include <algorithm>
 #include <condition_variable>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <unistd.h>
 #include <thread>
+#include <utility>
+#include <vector>
 
+#include "discovery_callback_stub.h"
 #include "if_system_ability_manager.h"
 #include "iservice_registry.h"
 #include "netmgr_ext_log_wrapper.h"
@@ -31,6 +37,115 @@
 
 namespace OHOS {
 namespace NetManagerStandard {
+
+namespace {
+struct DiscoveryEntry {
+    sptr<IDiscoveryCallback> dispatcher = nullptr;
+    std::vector<sptr<IDiscoveryCallback>> callbacks;
+};
+
+class DiscoveryRegistry {
+public:
+    static DiscoveryRegistry &GetInstance()
+    {
+        static DiscoveryRegistry instance;
+        return instance;
+    }
+
+    std::shared_ptr<std::mutex> GetTypeMutex(const std::string &serviceType)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto it = typeLocks.begin(); it != typeLocks.end();) {
+            if (it->second.expired()) {
+                it = typeLocks.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        auto &weak = typeLocks[serviceType];
+        auto shared = weak.lock();
+        if (shared == nullptr) {
+            shared = std::make_shared<std::mutex>();
+            weak = shared;
+        }
+        return shared;
+    }
+
+    // Lock order: per-type mutex -> mutex. Callbacks only take mutex.
+    std::mutex mutex;
+    std::map<std::string, DiscoveryEntry> entries;
+
+private:
+    std::map<std::string, std::weak_ptr<std::mutex>> typeLocks;
+};
+
+bool IsSameCallback(const sptr<IDiscoveryCallback> &lhs, const sptr<IDiscoveryCallback> &rhs)
+{
+    // LCOV_EXCL_START
+    if (lhs == nullptr || rhs == nullptr || lhs->AsObject() == nullptr || rhs->AsObject() == nullptr) {
+        return false;
+    }
+    // LCOV_EXCL_STOP
+    return lhs->AsObject().GetRefPtr() == rhs->AsObject().GetRefPtr();
+}
+
+class MDnsDiscoveryDispatcher : public DiscoveryCallbackStub {
+public:
+    explicit MDnsDiscoveryDispatcher(const std::string &serviceType) : serviceType_(serviceType) {}
+    ~MDnsDiscoveryDispatcher() override = default;
+
+    int32_t HandleStartDiscover(const MDnsServiceInfo &serviceInfo, int32_t retCode) override
+    {
+        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) {
+            cb->HandleStartDiscover(serviceInfo, retCode);
+        });
+    }
+
+    int32_t HandleStopDiscover(const MDnsServiceInfo &serviceInfo, int32_t retCode) override
+    {
+        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) {
+            cb->HandleStopDiscover(serviceInfo, retCode);
+        });
+    }
+
+    int32_t HandleServiceFound(const MDnsServiceInfo &serviceInfo, int32_t retCode) override
+    {
+        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) {
+            cb->HandleServiceFound(serviceInfo, retCode);
+        });
+    }
+
+    int32_t HandleServiceLost(const MDnsServiceInfo &serviceInfo, int32_t retCode) override
+    {
+        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) {
+            cb->HandleServiceLost(serviceInfo, retCode);
+        });
+    }
+
+private:
+    template <typename Handler>
+    int32_t FanOut(Handler &&handler) const
+    {
+        for (const auto &cb : GetCallbacks()) {
+            handler(cb);
+        }
+        return NETMANAGER_EXT_SUCCESS;
+    }
+
+    std::vector<sptr<IDiscoveryCallback>> GetCallbacks() const
+    {
+        auto &registry = DiscoveryRegistry::GetInstance();
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        auto iter = registry.entries.find(serviceType_);
+        if (iter == registry.entries.end()) {
+            return {};
+        }
+        return iter->second.callbacks;
+    }
+
+    std::string serviceType_;
+};
+} // namespace
 
 MDnsClient::MDnsClient() : mdnsService_(nullptr) {}
 
@@ -109,17 +224,54 @@ int32_t MDnsClient::StartDiscoverService(const std::string &serviceType, const s
         return NET_MDNS_ERR_ILLEGAL_ARGUMENT;
     }
 
+    auto &registry = DiscoveryRegistry::GetInstance();
+    // Serialize check-create-IPC-insert per service type so concurrent first starts share one dispatcher,
+    // without blocking starts of other types during SA loading / IPC.
+    auto typeMutex = registry.GetTypeMutex(serviceType);
+    std::lock_guard<std::mutex> typeLock(*typeMutex);
+    sptr<IDiscoveryCallback> dispatcher = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        for (const auto &entry : registry.entries) {
+            for (const auto &registered : entry.second.callbacks) {
+                if (IsSameCallback(registered, cb)) {
+                    return NET_MDNS_ERR_CALLBACK_DUPLICATED;
+                }
+            }
+        }
+        auto iter = registry.entries.find(serviceType);
+        if (iter != registry.entries.end()) {
+            iter->second.callbacks.emplace_back(cb);
+            return NETMANAGER_EXT_SUCCESS;
+        }
+        dispatcher = sptr<MDnsDiscoveryDispatcher>(new (std::nothrow) MDnsDiscoveryDispatcher(serviceType));
+        // LCOV_EXCL_START
+        if (dispatcher == nullptr) {
+            NETMGR_EXT_LOG_E("create discovery dispatcher failed");
+            return NETMANAGER_EXT_ERR_LOCAL_PTR_NULL;
+        }
+        // LCOV_EXCL_STOP
+    }
+
     sptr<IMdnsService> proxy = GetProxy();
+    // LCOV_EXCL_START
     if (proxy == nullptr) {
         NETMGR_EXT_LOG_E("MDnsClient::StartDiscoverService proxy is nullptr");
         return IPC_PROXY_ERR;
     }
-    int32_t ret = proxy->StartDiscoverService(serviceType, cb);
+    // LCOV_EXCL_STOP
+    int32_t ret = proxy->StartDiscoverService(serviceType, dispatcher);
     if (ret != NETMANAGER_EXT_SUCCESS) {
         NETMGR_EXT_LOG_E("StartDiscoverService return code: [%{public}d]", ret);
-    } else {
-        MDnsClientResume::GetInstance().SaveStartDiscoverService(serviceType, cb);
+        return ret;
     }
+    {
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        DiscoveryEntry &entry = registry.entries[serviceType];
+        entry.dispatcher = dispatcher;
+        entry.callbacks.emplace_back(cb);
+    }
+    MDnsClientResume::GetInstance().SaveStartDiscoverService(serviceType, dispatcher);
     return ret;
 }
 
@@ -130,16 +282,74 @@ int32_t MDnsClient::StopDiscoverService(const sptr<IDiscoveryCallback> &cb)
         return NET_MDNS_ERR_ILLEGAL_ARGUMENT;
     }
 
-    sptr<IMdnsService> proxy = GetProxy();
-    if (proxy == nullptr) {
-        NETMGR_EXT_LOG_E("MDnsClient::StopSearchingMDNS proxy is nullptr");
-        return IPC_PROXY_ERR;
+    auto &registry = DiscoveryRegistry::GetInstance();
+    sptr<IDiscoveryCallback> dispatcher = nullptr;
+    std::string serviceType;
+    {
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        bool found = false;
+        for (auto iter = registry.entries.begin(); iter != registry.entries.end(); ++iter) {
+            auto &callbacks = iter->second.callbacks;
+            auto cbIter = std::find_if(callbacks.begin(), callbacks.end(), [&cb](const sptr<IDiscoveryCallback> &item) {
+                return IsSameCallback(item, cb);
+            });
+            if (cbIter == callbacks.end()) {
+                continue;
+            }
+            found = true;
+            callbacks.erase(cbIter);
+            if (callbacks.empty()) {
+                dispatcher = iter->second.dispatcher;
+                serviceType = iter->first;
+                registry.entries.erase(iter);
+            }
+            break;
+        }
+        if (!found) {
+            return NET_MDNS_ERR_CALLBACK_NOT_FOUND;
+        }
     }
-    int32_t ret = proxy->StopDiscoverService(cb);
-    if (ret != NETMANAGER_EXT_SUCCESS) {
-        NETMGR_EXT_LOG_E("StopDiscoverService return code: [%{public}d]", ret);
-    } else {
-        MDnsClientResume::GetInstance().RemoveStopDiscoverService(cb);
+    if (dispatcher == nullptr) {
+        return NETMANAGER_EXT_SUCCESS;
+    }
+
+    sptr<IMdnsService> proxy = nullptr;
+    {
+        // Use the cached proxy only: the NAPI finalizer path must not trigger on-demand SA loading.
+        std::lock_guard<std::mutex> lock(mutex_);
+        proxy = mdnsService_;
+    }
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("MDnsClient::StopSearchingMDNS proxy is nullptr, clean local state only");
+        MDnsClientResume::GetInstance().RemoveStopDiscoverService(dispatcher);
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    int32_t ret = proxy->StopDiscoverService(dispatcher);
+    if (ret == NETMANAGER_EXT_SUCCESS || ret == NET_MDNS_ERR_CALLBACK_NOT_FOUND) {
+        if (ret != NETMANAGER_EXT_SUCCESS) {
+            NETMGR_EXT_LOG_E("StopDiscoverService return code: [%{public}d]", ret);
+        }
+        // Registration is gone (or already removed server side); drop the resume record so an
+        // SA restart cannot revive a stopped/overwritten dispatcher.
+        MDnsClientResume::GetInstance().RemoveStopDiscoverService(dispatcher);
+        return ret;
+    }
+    // Transient/server failure: restore local state so the caller can retry Stop; keep resume record.
+    NETMGR_EXT_LOG_E("StopDiscoverService return code: [%{public}d], restore local state for retry", ret);
+    {
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        auto iter = registry.entries.find(serviceType);
+        // Only reachable when another Start of the same type races with this failed Stop.
+        if (iter != registry.entries.end()) { // LCOV_EXCL_BR_LINE
+            // LCOV_EXCL_START
+            iter->second.callbacks.emplace_back(cb);
+            return ret;
+            // LCOV_EXCL_STOP
+        }
+        DiscoveryEntry entry;
+        entry.dispatcher = dispatcher;
+        entry.callbacks.emplace_back(cb);
+        registry.entries[serviceType] = entry;
     }
     return ret;
 }

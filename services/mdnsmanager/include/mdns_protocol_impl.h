@@ -20,6 +20,7 @@
 #include <list>
 #include <set>
 #include <string>
+#include <vector>
 #include <shared_mutex>
 
 #include "imdns_service.h"
@@ -85,6 +86,10 @@ public:
 
     int32_t UnRegister(const std::string &key);
     int32_t StopCbMap(const std::string &key);
+    // Like StopCbMap but does NOT notify the old callback with HandleServiceLost (used on overwrite).
+    int32_t StopCbMapSilently(const std::string &key);
+    // Same cleanup as StopCbMapSilently but returns the browse results to notify outside any lock.
+    std::vector<MDnsServiceInfo> StopCbMapSilentlyCollect(const std::string &key);
 
     void AddTask(const Task &task, bool atonce = true);
     void AddEvent(const std::string &key, const Task &task);

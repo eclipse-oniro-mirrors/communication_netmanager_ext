@@ -40,6 +40,7 @@
 | IPC 序列化异常分支内存泄漏 | `frameworks/native/ethernetclient/src/{configuration_parcel_ipc,interface_configuration,mac_address_info}.cpp`、`frameworks/native/mdnsclient/src/mdns_service_info.cpp` | 23c57cd |
 | `setVpnPidMap_` 并发写竞态 | `networkvpn_service.cpp` | 4e24608 |
 | SA 重启后 VPN 客户端收不到事件 | `frameworks/native/netvpnclient/src/networkvpn_client.cpp`（`OnAddSystemAbility:167`） | 124a016 |
+| mDNS discovery 回调无上限累积/SA 无法空闲卸载（GC 不注销、直连 IPC 刷注册） | `services/mdnsmanager/src/mdns_service.cpp`（(uid,type) 覆盖+配额）、`frameworks/native/mdnsclient/src/mdns_client.cpp`（统一代理）、`frameworks/js/napi/mdns/src/mdns_module.cpp`（finalizer 补注销） | DTS2026121027981 |
 
 ## 3. 按 SA 路由（服务类与 profile 实位）
 

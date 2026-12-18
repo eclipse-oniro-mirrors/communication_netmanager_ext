@@ -25,6 +25,7 @@
 #include "constant.h"
 #include "mdns_addlocalservice_context.h"
 #include "mdns_async_work.h"
+#include "mdns_client.h"
 #include "mdns_instances.h"
 #include "mdns_module.h"
 #include "mdns_removelocalservice_context.h"
@@ -78,6 +79,13 @@ napi_value MDnsModule::CreateDiscoveryService(napi_env env, napi_callback_info i
             auto manager = *sharedManager;
             auto mdnsDiscover = static_cast<MDnsDiscoveryInstance *>(manager->GetData());
             delete sharedManager;
+            if (mdnsDiscover == nullptr) {
+                return;
+            }
+            auto observer = mdnsDiscover->GetObserver();
+            if (observer != nullptr) {
+                DelayedSingleton<MDnsClient>::GetInstance()->StopDiscoverService(observer);
+            }
             MDnsDiscoveryInstance::DeleteMDnsDiscovery(mdnsDiscover);
         });
 }
