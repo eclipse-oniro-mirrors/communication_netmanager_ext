@@ -15,7 +15,7 @@
 
 #include "networkvpn_client.h"
 #include "ffrt.h"
-#include <errno.h>
+#include <cerrno>
 #include <net/if.h>
 #include <linux/if_tun.h>
 #include <sys/ioctl.h>
