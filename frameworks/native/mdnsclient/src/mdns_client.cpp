@@ -38,10 +38,8 @@
 namespace OHOS {
 namespace NetManagerStandard {
 
-namespace
-{
-struct DiscoveryEntry
-{
+namespace {
+struct DiscoveryEntry {
     sptr<IDiscoveryCallback> dispatcher = nullptr;
     std::vector<sptr<IDiscoveryCallback>> callbacks;
 };
