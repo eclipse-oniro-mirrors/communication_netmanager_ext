@@ -2320,8 +2320,7 @@ HWTEST_F(MDnsServiceTest, DiscoveryInvalidTypeNoTrackTest, TestSize.Level1)
     EXPECT_EQ(MDnsManager::GetInstance().discoveryMap_.size(), managerBefore);
 }
 
-class MockMdnsServiceProxy : public IMdnsService
-{
+class MockMdnsServiceProxy : public IMdnsService {
 public:
     ErrCode RegisterService(const MDnsServiceInfo &serviceInfo, const sptr<IRegistrationCallback> &cb) override
     {
