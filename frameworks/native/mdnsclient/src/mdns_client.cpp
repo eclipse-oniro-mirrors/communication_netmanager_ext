@@ -60,19 +60,15 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         for (auto it = typeLocks.begin(); it != typeLocks.end();)
         {
-            if (it->second.expired())
-            {
+            if (it->second.expired()) {
                 it = typeLocks.erase(it);
-            }
-            else
-            {
+            } else {
                 ++it;
             }
         }
         auto &weak = typeLocks[serviceType];
         auto shared = weak.lock();
-        if (shared == nullptr)
-        {
+        if (shared == nullptr) {
             shared = std::make_shared<std::mutex>();
             weak = shared;
         }
@@ -90,50 +86,47 @@ private:
 bool IsSameCallback(const sptr<IDiscoveryCallback> &lhs, const sptr<IDiscoveryCallback> &rhs)
 {
     // LCOV_EXCL_START
-    if (lhs == nullptr || rhs == nullptr || lhs->AsObject() == nullptr || rhs->AsObject() == nullptr)
-    {
+    if (lhs == nullptr || rhs == nullptr || lhs->AsObject() == nullptr || rhs->AsObject() == nullptr) {
         return false;
     }
     // LCOV_EXCL_STOP
     return lhs->AsObject().GetRefPtr() == rhs->AsObject().GetRefPtr();
 }
 
-class MDnsDiscoveryDispatcher : public DiscoveryCallbackStub
-{
+class MDnsDiscoveryDispatcher : public DiscoveryCallbackStub {
 public:
     explicit MDnsDiscoveryDispatcher(const std::string &serviceType) : serviceType_(serviceType) {}
     ~MDnsDiscoveryDispatcher() override = default;
 
     int32_t HandleStartDiscover(const MDnsServiceInfo &serviceInfo, int32_t retCode) override
     {
-        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb)
-                    { cb->HandleStartDiscover(serviceInfo, retCode); });
+        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) { 
+            cb->HandleStartDiscover(serviceInfo, retCode); });
     }
 
     int32_t HandleStopDiscover(const MDnsServiceInfo &serviceInfo, int32_t retCode) override
     {
-        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb)
-                    { cb->HandleStopDiscover(serviceInfo, retCode); });
+        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) { 
+            cb->HandleStopDiscover(serviceInfo, retCode); });
     }
 
     int32_t HandleServiceFound(const MDnsServiceInfo &serviceInfo, int32_t retCode) override
     {
-        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb)
-                    { cb->HandleServiceFound(serviceInfo, retCode); });
+        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) { 
+            cb->HandleServiceFound(serviceInfo, retCode); });
     }
 
     int32_t HandleServiceLost(const MDnsServiceInfo &serviceInfo, int32_t retCode) override
     {
-        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb)
-                    { cb->HandleServiceLost(serviceInfo, retCode); });
+        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) { 
+            cb->HandleServiceLost(serviceInfo, retCode); });
     }
 
 private:
     template <typename Handler>
     int32_t FanOut(Handler &&handler) const
     {
-        for (const auto &cb : GetCallbacks())
-        {
+        for (const auto &cb : GetCallbacks()) {
             handler(cb);
         }
         return NETMANAGER_EXT_SUCCESS;
@@ -144,8 +137,7 @@ private:
         auto &registry = DiscoveryRegistry::GetInstance();
         std::lock_guard<std::mutex> lock(registry.mutex);
         auto iter = registry.entries.find(serviceType_);
-        if (iter == registry.entries.end())
-        {
+        if (iter == registry.entries.end()) {
             return {};
         }
         return iter->second.callbacks;
