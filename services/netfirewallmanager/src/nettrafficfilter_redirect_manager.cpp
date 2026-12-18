@@ -1121,6 +1121,20 @@ int32_t NetTrafficFilterRedirectManager::AddRedirectRule(const std::string& redi
     if (!ValidateRuleForAdd(normalized)) {
         return TRAFFICFILTER_ERROR_INVALID_PARAM;
     }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = redirectors_.find(redirectorId);
+        if (it == redirectors_.end() || it->second == nullptr) {
+            NETMGR_EXT_LOG_E("AddRedirectRule redirector not found: %{public}s", redirectorId.c_str());
+            return TRAFFICFILTER_ERROR_NOT_FOUND;
+        }
+        int32_t callerUid = static_cast<int32_t>(IPCSkeleton::GetCallingUid());
+        if (it->second->GetCallingUid() != callerUid) {
+            NETMGR_EXT_LOG_E("AddRedirectRule denied: id=%{public}s caller=%{public}d owner=%{public}d",
+                redirectorId.c_str(), callerUid, it->second->GetCallingUid());
+            return TRAFFICFILTER_ERROR_PERMISSION_DENIED;
+        }
+    }
     if (normalized.protocol_ == NETTRAFFICFILTER_PROTO_UDP) {
         int32_t recoveryRet = EnsureSa8300TproxyRecovery();
         if (recoveryRet != TRAFFICFILTER_OK) {
