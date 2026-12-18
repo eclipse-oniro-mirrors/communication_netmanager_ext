@@ -46,8 +46,7 @@ struct DiscoveryEntry
     std::vector<sptr<IDiscoveryCallback>> callbacks;
 };
 
-class DiscoveryRegistry
-{
+class DiscoveryRegistry {
 public:
     static DiscoveryRegistry &GetInstance()
     {
@@ -58,8 +57,7 @@ public:
     std::shared_ptr<std::mutex> GetTypeMutex(const std::string &serviceType)
     {
         std::lock_guard<std::mutex> lock(mutex);
-        for (auto it = typeLocks.begin(); it != typeLocks.end();)
-        {
+        for (auto it = typeLocks.begin(); it != typeLocks.end();) {
             if (it->second.expired()) {
                 it = typeLocks.erase(it);
             } else {
@@ -100,26 +98,30 @@ public:
 
     int32_t HandleStartDiscover(const MDnsServiceInfo &serviceInfo, int32_t retCode) override
     {
-        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) { 
-            cb->HandleStartDiscover(serviceInfo, retCode); });
+        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) {
+            cb->HandleStartDiscover(serviceInfo, retCode);
+        });
     }
 
     int32_t HandleStopDiscover(const MDnsServiceInfo &serviceInfo, int32_t retCode) override
     {
-        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) { 
-            cb->HandleStopDiscover(serviceInfo, retCode); });
+        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) {
+            cb->HandleStopDiscover(serviceInfo, retCode);
+        });
     }
 
     int32_t HandleServiceFound(const MDnsServiceInfo &serviceInfo, int32_t retCode) override
     {
-        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) { 
-            cb->HandleServiceFound(serviceInfo, retCode); });
+        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) {
+            cb->HandleServiceFound(serviceInfo, retCode);
+        });
     }
 
     int32_t HandleServiceLost(const MDnsServiceInfo &serviceInfo, int32_t retCode) override
     {
-        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) { 
-            cb->HandleServiceLost(serviceInfo, retCode); });
+        return FanOut([&serviceInfo, retCode](const sptr<IDiscoveryCallback> &cb) {
+            cb->HandleServiceLost(serviceInfo, retCode);
+        });
     }
 
 private:
