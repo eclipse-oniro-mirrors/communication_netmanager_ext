@@ -988,12 +988,15 @@ bool NetTrafficFilterRedirectManager::AppendTproxyRuleIo(
     return chainOk;
 }
 
-/* 计算 UDP 主链跳转位置：统计优先级更小且含 UDP 规则的 redirector 个数 + 1。
- * 不能直接用业务 priority 当 -I 位置：主链现有规则数可能远小于 priority。 */
+/* 计算 UDP 主链跳转位置：统计同族、优先级更小且含 UDP 规则的 redirector 个数 + 1。
+ * 不能直接用业务 priority 当 -I 位置：主链现有规则数可能远小于 priority。
+ * 必须按协议族过滤：跳转位置是单族主链上的 -I 索引，其它族的 redirector
+ * 不占该链名额；否则 v4/v6 并存时位置被抬高，会导致 iptables -I 越界失败。 */
 uint32_t NetTrafficFilterRedirectManager::CalcUdpJumpPosition(
-    const std::string &redirectorId, uint32_t priority) const
+    const std::string &redirectorId, uint32_t priority, TrafficFilterIPFamily family) const
 {
     uint32_t jumpPosition = 1;
+    const uint8_t targetFamily = static_cast<uint8_t>(ToKernelFamily(family));
     for (const auto &otherId : redirectorIdList_) {
         if (otherId == redirectorId) {
             continue;
@@ -1004,6 +1007,10 @@ uint32_t NetTrafficFilterRedirectManager::CalcUdpJumpPosition(
         }
         const auto &other = otherIt->second;
         if (!other->HasRules() || other->GetPriority() >= priority) {
+            continue;
+        }
+        const auto &otherRes = other->GetTproxyResource();
+        if (otherRes.family != targetFamily) {
             continue;
         }
         if (HasUdpRuleInRules(other->GetRules())) {
@@ -1034,7 +1041,8 @@ int32_t NetTrafficFilterRedirectManager::ApplyUdpRuleAfterPrepare(
         /* 挂链位置见 CalcUdpJumpPosition：按「已有 UDP 规则链中优先级更小的
          * 个数 + 1」计算紧凑位置，与 TCP 全局跳转的优先级排序语义保持一致。 */
         NetTrafficFilterIptablesCommandBuilder::BuildTproxyJumpCommands(
-            chainName, CalcUdpJumpPosition(redirectorId, redirector->GetPriority()), chainCmds);
+            chainName, CalcUdpJumpPosition(redirectorId, redirector->GetPriority(),
+            ToInternalFamily(static_cast<int32_t>(res.family))), chainCmds);
     }
 
     /* 2) 规则命令（锁内拼命令） */
