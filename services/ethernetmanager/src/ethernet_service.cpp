@@ -494,7 +494,7 @@ int32_t EthernetService::ReplyCustomEapData(int eapResult, const sptr<EapData> &
 int32_t EthernetService::RegisterCustomEapCallback(int netType, const sptr<INetRegisterEapCallback> &callback)
 {
     NETMGR_EXT_LOG_D("Enter RegisterCustomEapCallback");
-    if (!NetManagerPermission::CheckPermission(Permission::GET_NETWORK_INFO)) {
+    if (!NetManagerPermission::CheckPermission(Permission::CONNECTIVITY_INTERNAL)) {
         NETMGR_EXT_LOG_E("%{public}s no permission.", __func__);
         return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
     }
@@ -505,7 +505,7 @@ int32_t EthernetService::UnRegisterCustomEapCallback(int netType,
     const sptr<INetRegisterEapCallback> &callback)
 {
     NETMGR_EXT_LOG_D("Enter UnRegisterCustomEapCallback");
-    if (!NetManagerPermission::CheckPermission(Permission::GET_NETWORK_INFO)) {
+    if (!NetManagerPermission::CheckPermission(Permission::CONNECTIVITY_INTERNAL)) {
         NETMGR_EXT_LOG_E("%{public}s no permission.", __func__);
         return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
     }
@@ -519,7 +519,7 @@ int32_t EthernetService::NotifyWpaEapInterceptInfo(int netType, const sptr<EapDa
         NETMGR_EXT_LOG_E("NotifyWpaEapInterceptInfo eapData nullptr");
         return NETMANAGER_EXT_ERR_PARAMETER_ERROR;
     }
-    if (!NetManagerPermission::CheckPermission(Permission::GET_NETWORK_INFO)) {
+    if (!NetManagerPermission::CheckPermission(Permission::CONNECTIVITY_INTERNAL)) {
         NETMGR_EXT_LOG_E("%{public}s no permission.", __func__);
         return NETMANAGER_EXT_ERR_PERMISSION_DENIED;
     }
