@@ -14,6 +14,7 @@
  */
 
 #include <thread>
+#include <unistd.h>
 
 #include "iservice_registry.h"
 #include "net_manager_constants.h"
@@ -420,6 +421,124 @@ int32_t NetFirewallClient::GetTproxyFd(const std::string& redirectorId, int32_t 
         return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
     }
     return proxy->GetTproxyFd(redirectorId, callingUid, fd);
+}
+
+int32_t NetFirewallClient::CaptureSessionCreate(const NetsysNative::CaptureSessionConfig &config,
+    uint64_t clientSessionKey, int32_t &ringbufFd)
+{
+    ringbufFd = -1;
+    NETMGR_EXT_LOG_I("CaptureSessionCreate");
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("CaptureSessionCreate proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    sptr<IRemoteObject> token = GetCaptureClientToken();
+    if (token == nullptr) {
+        NETMGR_EXT_LOG_E("Create packet capture client token failed");
+        return NETMANAGER_ERR_INTERNAL;
+    }
+    const int32_t result = proxy->CaptureSessionCreate(config, token, clientSessionKey, ringbufFd);
+    if (result == NETMANAGER_SUCCESS) {
+        if (ringbufFd < 0) {
+            (void)proxy->CaptureSessionDestroy(token, clientSessionKey);
+            NETMGR_EXT_LOG_E("CaptureSessionCreate invalid session result");
+            return NETMANAGER_ERR_INTERNAL;
+        }
+        return result;
+    }
+    if (ringbufFd >= 0) {
+        close(ringbufFd);
+        ringbufFd = -1;
+        (void)proxy->CaptureSessionDestroy(token, clientSessionKey);
+        NETMGR_EXT_LOG_E("CaptureSessionCreate failed with fd, rollback session");
+    }
+    return result;
+}
+
+int32_t NetFirewallClient::CaptureConfigUpdate(uint64_t clientSessionKey,
+    const NetsysNative::CaptureSessionConfig &config)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    sptr<IRemoteObject> token = GetCaptureClientToken();
+    if (token == nullptr) {
+        NETMGR_EXT_LOG_E("CaptureConfigUpdate client token is nullptr");
+        return NETMANAGER_ERR_INTERNAL;
+    }
+    return proxy->CaptureConfigUpdate(token, clientSessionKey, config);
+}
+
+int32_t NetFirewallClient::CaptureSessionDestroy(uint64_t clientSessionKey)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("CaptureSessionDestroy proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    sptr<IRemoteObject> token = GetCaptureClientToken();
+    if (token == nullptr) {
+        NETMGR_EXT_LOG_E("CaptureSessionDestroy client token is nullptr");
+        return NETMANAGER_ERR_INTERNAL;
+    }
+    return proxy->CaptureSessionDestroy(token, clientSessionKey);
+}
+
+int32_t NetFirewallClient::CaptureStart(uint64_t clientSessionKey)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("CaptureStart proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    sptr<IRemoteObject> token = GetCaptureClientToken();
+    if (token == nullptr) {
+        NETMGR_EXT_LOG_E("CaptureStart client token is nullptr");
+        return NETMANAGER_ERR_INTERNAL;
+    }
+    return proxy->CaptureStart(token, clientSessionKey);
+}
+
+int32_t NetFirewallClient::CaptureStop(uint64_t clientSessionKey)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("CaptureStop proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    sptr<IRemoteObject> token = GetCaptureClientToken();
+    if (token == nullptr) {
+        NETMGR_EXT_LOG_E("CaptureStop client token is nullptr");
+        return NETMANAGER_ERR_INTERNAL;
+    }
+    return proxy->CaptureStop(token, clientSessionKey);
+}
+
+int32_t NetFirewallClient::CaptureGetStats(uint64_t clientSessionKey, NetsysNative::CaptureStats &stats)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("CaptureGetStats proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    sptr<IRemoteObject> token = GetCaptureClientToken();
+    if (token == nullptr) {
+        NETMGR_EXT_LOG_E("CaptureGetStats client token is nullptr");
+        stats = {};
+        return NETMANAGER_ERR_INTERNAL;
+    }
+    return proxy->CaptureGetStats(token, clientSessionKey, stats);
+}
+
+sptr<IRemoteObject> NetFirewallClient::GetCaptureClientToken()
+{
+    std::lock_guard lock(mutex_);
+    if (captureClientToken_ == nullptr) {
+        captureClientToken_ = new IPCObjectStub(u"OHOS.NetManagerStandard.PacketCapture.ClientToken");
+    }
+    return captureClientToken_;
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

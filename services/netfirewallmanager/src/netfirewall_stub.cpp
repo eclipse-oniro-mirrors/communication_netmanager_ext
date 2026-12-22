@@ -100,6 +100,23 @@ NetFirewallStub::NetFirewallStub()
         &NetFirewallStub::OnSendVerdict};
     memberFuncMap_[static_cast<uint32_t>(GET_TPROXY_FD)] = {PERMISSION_TRAFFIC_FILTER,
         &NetFirewallStub::OnGetTproxyFd};
+    InitPacketCaptureFuncMap();
+}
+
+void NetFirewallStub::InitPacketCaptureFuncMap()
+{
+    memberFuncMap_[static_cast<uint32_t>(CREATE_CAPTURE_SESSION)] = {PERMISSION_TRAFFIC_FILTER,
+        &NetFirewallStub::OnCaptureSessionCreate};
+    memberFuncMap_[static_cast<uint32_t>(DESTROY_CAPTURE_SESSION)] = {PERMISSION_TRAFFIC_FILTER,
+        &NetFirewallStub::OnCaptureSessionDestroy};
+    memberFuncMap_[static_cast<uint32_t>(START_CAPTURE)] = {PERMISSION_TRAFFIC_FILTER,
+        &NetFirewallStub::OnCaptureStart};
+    memberFuncMap_[static_cast<uint32_t>(STOP_CAPTURE)] = {PERMISSION_TRAFFIC_FILTER,
+        &NetFirewallStub::OnCaptureStop};
+    memberFuncMap_[static_cast<uint32_t>(GET_CAPTURE_STATS)] = {PERMISSION_TRAFFIC_FILTER,
+        &NetFirewallStub::OnCaptureGetStats};
+    memberFuncMap_[static_cast<uint32_t>(UPDATE_CAPTURE_CONFIG)] = {PERMISSION_TRAFFIC_FILTER,
+        &NetFirewallStub::OnCaptureConfigUpdate};
 }
 
 int32_t NetFirewallStub::CheckFirewallPermission(std::string &strPermission)
@@ -697,6 +714,118 @@ int32_t NetFirewallStub::OnGetTproxyFd(MessageParcel &data, MessageParcel &reply
     }
     close(fd);
     return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallStub::OnCaptureSessionCreate(MessageParcel &data, MessageParcel &reply)
+{
+    NetsysNative::CaptureSessionConfig config;
+    if (!NetsysNative::Unmarshalling(data, config)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    sptr<IRemoteObject> clientToken = data.ReadRemoteObject();
+    uint64_t clientSessionKey = 0;
+    if (clientToken == nullptr || !data.ReadUint64(clientSessionKey) || clientSessionKey == 0) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    int32_t ringbufFd = -1;
+    int32_t result = CaptureSessionCreate(config, clientToken, clientSessionKey, ringbufFd);
+    if (!reply.WriteInt32(result)) {
+        if (ringbufFd >= 0) {
+            close(ringbufFd);
+        }
+        if (result == NETMANAGER_SUCCESS) {
+            (void)CaptureSessionDestroy(clientToken, clientSessionKey);
+        }
+        return ERR_FLATTEN_OBJECT;
+    }
+    if (result != NETMANAGER_SUCCESS) {
+        return NETMANAGER_SUCCESS;
+    }
+    if (ringbufFd < 0 || !reply.WriteFileDescriptor(ringbufFd)) {
+        if (ringbufFd >= 0) {
+            close(ringbufFd);
+        }
+        (void)CaptureSessionDestroy(clientToken, clientSessionKey);
+        return ERR_FLATTEN_OBJECT;
+    }
+    // The parcel holds its own reference; close the local one.
+    close(ringbufFd);
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetFirewallStub::OnCaptureSessionDestroy(MessageParcel &data, MessageParcel &reply)
+{
+    sptr<IRemoteObject> clientToken = data.ReadRemoteObject();
+    uint64_t clientSessionKey = 0;
+    if (clientToken == nullptr || !data.ReadUint64(clientSessionKey) || clientSessionKey == 0) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    const int32_t result = CaptureSessionDestroy(clientToken, clientSessionKey);
+    if (!reply.WriteInt32(result)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetFirewallStub::OnCaptureStart(MessageParcel &data, MessageParcel &reply)
+{
+    sptr<IRemoteObject> clientToken = data.ReadRemoteObject();
+    uint64_t clientSessionKey = 0;
+    if (clientToken == nullptr || !data.ReadUint64(clientSessionKey) || clientSessionKey == 0) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    const int32_t result = CaptureStart(clientToken, clientSessionKey);
+    if (!reply.WriteInt32(result)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetFirewallStub::OnCaptureStop(MessageParcel &data, MessageParcel &reply)
+{
+    sptr<IRemoteObject> clientToken = data.ReadRemoteObject();
+    uint64_t clientSessionKey = 0;
+    if (clientToken == nullptr || !data.ReadUint64(clientSessionKey) || clientSessionKey == 0) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    const int32_t result = CaptureStop(clientToken, clientSessionKey);
+    if (!reply.WriteInt32(result)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetFirewallStub::OnCaptureConfigUpdate(MessageParcel &data, MessageParcel &reply)
+{
+    sptr<IRemoteObject> clientToken = data.ReadRemoteObject();
+    uint64_t clientSessionKey = 0;
+    NetsysNative::CaptureSessionConfig config;
+    if (clientToken == nullptr || !data.ReadUint64(clientSessionKey) || clientSessionKey == 0 ||
+        !NetsysNative::Unmarshalling(data, config)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    if (!reply.WriteInt32(CaptureConfigUpdate(clientToken, clientSessionKey, config))) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetFirewallStub::OnCaptureGetStats(MessageParcel &data, MessageParcel &reply)
+{
+    sptr<IRemoteObject> clientToken = data.ReadRemoteObject();
+    uint64_t clientSessionKey = 0;
+    if (clientToken == nullptr || !data.ReadUint64(clientSessionKey) || clientSessionKey == 0) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    NetsysNative::CaptureStats stats;
+    int32_t result = CaptureGetStats(clientToken, clientSessionKey, stats);
+    if (!reply.WriteInt32(result)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    if (result == NETMANAGER_SUCCESS && !NetsysNative::Marshalling(reply, stats)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    return NETMANAGER_SUCCESS;
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

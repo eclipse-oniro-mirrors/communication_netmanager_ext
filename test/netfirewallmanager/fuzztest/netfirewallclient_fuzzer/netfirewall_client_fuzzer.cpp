@@ -17,9 +17,11 @@
 
 #include "http_proxy.h"
 #include "inet_addr.h"
+#include "ipc_object_stub.h"
 #include "net_manager_constants.h"
 #include "netmanager_ext_test_security.h"
 #include "netmgr_ext_log_wrapper.h"
+#include "packet_capture_parcel.h"
 #include "refbase.h"
 #include "singleton.h"
 #include "netfirewall_client.h"
@@ -41,6 +43,8 @@ size_t g_baseFuzzPos;
 constexpr size_t IFACE_LEN = 5;
 constexpr int32_t OLD_VERSION = 1;
 constexpr uint8_t IFACE_NAME_BOUNDARY_EXTRA = 2;
+constexpr uint32_t PACKET_COPY_MODE_COUNT = 3;
+constexpr int32_t INVALID_INTERFACE_INDEX = -1;
 }
 
 template <class T> T GetData()
@@ -308,11 +312,15 @@ void CreatePacketControllerTest(const uint8_t *data, size_t size)
     }
     uint32_t groupId = GetData<uint32_t>();
     uint32_t priority = GetData<uint32_t>();
-    OH_TrafficFilter_Config config;
-    config.packetCopyLen = GetData<uint32_t>();
-    config.nfqueueMaxlen = GetData<uint32_t>();
-    config.nfqueueFlags = GetData<uint32_t>();
-    config.size = GetData<uint32_t>();
+    sptr<TrafficFilterConfig> config = new (std::nothrow) TrafficFilterConfig();
+    if (config == nullptr) {
+        return;
+    }
+    config->size_ = sizeof(TrafficFilterConfig);
+    config->packetCopyMode_ = GetData<uint32_t>() % PACKET_COPY_MODE_COUNT;
+    config->packetCopyLen_ = GetData<uint32_t>();
+    config->nfqueueMaxlen_ = GetData<uint32_t>();
+    config->nfqueueFlags_ = GetData<uint32_t>();
 
     if (!parcel.WriteUint32(groupId)) {
         return;
@@ -320,7 +328,10 @@ void CreatePacketControllerTest(const uint8_t *data, size_t size)
     if (!parcel.WriteUint32(priority)) {
         return;
     }
-    if (!parcel.WriteRawData(&config, sizeof(OH_TrafficFilter_Config))) {
+    if (!parcel.WriteBool(false)) {
+        return;
+    }
+    if (!config->Marshalling(parcel)) {
         return;
     }
     OnRemoteRequest(static_cast<uint32_t>(INetFirewallService::CREATE_PACKET_CONTROLLER), parcel);
@@ -577,7 +588,7 @@ void GetParamRuleInfoFormResultSetInterface001FuzzTest(const uint8_t *data, size
     std::string columnName = GetStringFromData(IFACE_LEN);
     int32_t index = GetData<int32_t>();
     NetFirewallRuleInfo table;
-    table.interfaceIndex = -1;
+    table.interfaceIndex = INVALID_INTERFACE_INDEX;
     NetFirewallDbHelper::GetInstance().GetParamRuleInfoFormResultSet(columnName, index, table);
 }
 
@@ -593,7 +604,7 @@ void GetParamRuleInfoFormResultSetNonInterface001FuzzTest(const uint8_t *data, s
     std::string columnName = GetStringFromData(IFACE_LEN);
     int32_t index = GetData<int32_t>();
     NetFirewallRuleInfo table;
-    table.interfaceIndex = -1;
+    table.interfaceIndex = INVALID_INTERFACE_INDEX;
     NetFirewallDbHelper::GetInstance().GetParamRuleInfoFormResultSet(columnName, index, table);
 }
 
@@ -786,6 +797,122 @@ void ClearPacketRuleTest(const uint8_t *data, size_t size)
     }
     OnRemoteRequest(static_cast<uint32_t>(INetFirewallService::CLEAR_PACKET_RULE), parcel);
 }
+
+void FillCaptureConfigFuzzData(NetsysNative::CaptureSessionConfig &config)
+{
+    config.size = GetData<uint32_t>();
+    config.uid = GetData<uint32_t>();
+    config.direction = GetData<uint8_t>();
+    config.protocol = GetData<uint8_t>();
+    config.snaplen = GetData<uint16_t>();
+    config.pcapHeader = GetData<uint8_t>();
+    config.srcIp = GetData<NetsysNative::CaptureIpAddress>();
+    config.dstIp = GetData<NetsysNative::CaptureIpAddress>();
+    config.srcPortStart = GetData<uint16_t>();
+    config.srcPortEnd = GetData<uint16_t>();
+    config.dstPortStart = GetData<uint16_t>();
+    config.dstPortEnd = GetData<uint16_t>();
+    config.ifindex = GetData<uint32_t>();
+}
+
+void CaptureSessionCreateFuzzTest(const uint8_t *data, size_t size)
+{
+    if ((data == nullptr) || (size == 0)) {
+        return;
+    }
+    g_baseFuzzData = data;
+    g_baseFuzzSize = size;
+    g_baseFuzzPos = 0;
+
+    MessageParcel parcel;
+    if (!WriteInterfaceToken(parcel)) {
+        return;
+    }
+    NetsysNative::CaptureSessionConfig config;
+    FillCaptureConfigFuzzData(config);
+    if (!NetsysNative::Marshalling(parcel, config)) {
+        return;
+    }
+    if ((data[0] & 1) == 0) {
+        parcel.WriteRemoteObject(new (std::nothrow) IPCObjectStub(u"fuzz_capture_token"));
+    }
+    uint64_t clientSessionKey = GetData<uint64_t>();
+    if (!parcel.WriteUint64(clientSessionKey)) {
+        return;
+    }
+    OnRemoteRequest(static_cast<uint32_t>(INetFirewallService::CREATE_CAPTURE_SESSION), parcel);
+}
+
+void CaptureTokenKeyRequestFuzzTest(uint32_t code, const uint8_t *data, size_t size)
+{
+    if ((data == nullptr) || (size == 0)) {
+        return;
+    }
+    g_baseFuzzData = data;
+    g_baseFuzzSize = size;
+    g_baseFuzzPos = 0;
+
+    MessageParcel parcel;
+    if (!WriteInterfaceToken(parcel)) {
+        return;
+    }
+    if ((data[0] & 1) == 0) {
+        parcel.WriteRemoteObject(new (std::nothrow) IPCObjectStub(u"fuzz_capture_token"));
+    }
+    uint64_t clientSessionKey = GetData<uint64_t>();
+    if (!parcel.WriteUint64(clientSessionKey)) {
+        return;
+    }
+    OnRemoteRequest(code, parcel);
+}
+
+void CaptureConfigUpdateFuzzTest(const uint8_t *data, size_t size)
+{
+    if ((data == nullptr) || (size == 0)) {
+        return;
+    }
+    g_baseFuzzData = data;
+    g_baseFuzzSize = size;
+    g_baseFuzzPos = 0;
+
+    MessageParcel parcel;
+    if (!WriteInterfaceToken(parcel)) {
+        return;
+    }
+    if ((data[0] & 1) == 0) {
+        parcel.WriteRemoteObject(new (std::nothrow) IPCObjectStub(u"fuzz_capture_token"));
+    }
+    uint64_t clientSessionKey = GetData<uint64_t>();
+    if (!parcel.WriteUint64(clientSessionKey)) {
+        return;
+    }
+    NetsysNative::CaptureSessionConfig config;
+    FillCaptureConfigFuzzData(config);
+    if (!NetsysNative::Marshalling(parcel, config)) {
+        return;
+    }
+    OnRemoteRequest(static_cast<uint32_t>(INetFirewallService::UPDATE_CAPTURE_CONFIG), parcel);
+}
+
+void CaptureSessionDestroyFuzzTest(const uint8_t *data, size_t size)
+{
+    CaptureTokenKeyRequestFuzzTest(static_cast<uint32_t>(INetFirewallService::DESTROY_CAPTURE_SESSION), data, size);
+}
+
+void CaptureStartFuzzTest(const uint8_t *data, size_t size)
+{
+    CaptureTokenKeyRequestFuzzTest(static_cast<uint32_t>(INetFirewallService::START_CAPTURE), data, size);
+}
+
+void CaptureStopFuzzTest(const uint8_t *data, size_t size)
+{
+    CaptureTokenKeyRequestFuzzTest(static_cast<uint32_t>(INetFirewallService::STOP_CAPTURE), data, size);
+}
+
+void CaptureGetStatsFuzzTest(const uint8_t *data, size_t size)
+{
+    CaptureTokenKeyRequestFuzzTest(static_cast<uint32_t>(INetFirewallService::GET_CAPTURE_STATS), data, size);
+}
 } // namespace NetManagerStandard
 } // namespace OHOS
 
@@ -832,5 +959,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     OHOS::NetManagerStandard::GetResultSetTableInfoInterceptRecord002FuzzTest(data, size);
     OHOS::NetManagerStandard::AddPacketRuleTest(data, size);
     OHOS::NetManagerStandard::ClearPacketRuleTest(data, size);
+    OHOS::NetManagerStandard::CaptureSessionCreateFuzzTest(data, size);
+    OHOS::NetManagerStandard::CaptureConfigUpdateFuzzTest(data, size);
+    OHOS::NetManagerStandard::CaptureSessionDestroyFuzzTest(data, size);
+    OHOS::NetManagerStandard::CaptureStartFuzzTest(data, size);
+    OHOS::NetManagerStandard::CaptureStopFuzzTest(data, size);
+    OHOS::NetManagerStandard::CaptureGetStatsFuzzTest(data, size);
     return 0;
 }

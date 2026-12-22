@@ -34,49 +34,56 @@ ohos_ndk_headers("net_trafficfilter_header") {
   ]
 }
 
-ohos_shared_library("net_trafficfilter") {
-  sanitize = {
-    cfi = true
-    cfi_cross_dso = true
-    debug = false
+if (netmanager_ext_feature_net_firewall) {
+  ohos_shared_library("net_trafficfilter") {
+    sanitize = {
+      cfi = true
+      cfi_cross_dso = true
+      debug = false
+    }
+    branch_protector_ret = "pac_ret"
+    version_script = "libnet_trafficfilter.map"
+    output_extension = "so"
+
+    include_dirs = [
+      "$NETMANAGER_EXT_ROOT/interfaces/kits/c/net_trafficfilter",
+      "$EXT_INNERKITS_ROOT/netfirewallclient/include",
+    ]
+
+    sources = [
+      "$NETMANAGER_EXT_ROOT/frameworks/c/net_trafficfilter/src/capture_session_adapter.cpp",
+      "$NETMANAGER_EXT_ROOT/frameworks/c/net_trafficfilter/src/net_trafficfilter.cpp",
+      "$NETMANAGER_EXT_ROOT/frameworks/c/net_trafficfilter/src/net_trafficfilter_adapter.cpp",
+      "$NETMANAGER_EXT_ROOT/frameworks/c/net_trafficfilter/src/ring_buffer_reader.cpp",
+    ]
+
+    cflags = [
+      "-D_FORTIFY_SOURCE=2",
+      "-O2",
+    ]
+
+    cflags_cc = [
+      "-D_FORTIFY_SOURCE=2",
+      "-O2",
+    ]
+
+    deps = [
+      "$EXT_INNERKITS_ROOT/netfirewallclient:netfirewall_manager_if",
+    ]
+
+    external_deps = [
+      "access_token:libaccesstoken_sdk",
+      "bounds_checking_function:libsec_shared",
+      "c_utils:utils",
+      "hilog:libhilog",
+      "ipc:ipc_core",
+      "netmanager_base:net_manager_common",
+      "netmanager_base:net_native_manager_if",
+      "samgr:samgr_proxy",
+    ]
+
+    part_name = "netmanager_ext"
+    subsystem_name = "communication"
+    relative_install_dir = "ndk"
   }
-  branch_protector_ret = "pac_ret"
-  version_script = "libnet_trafficfilter.map"
-  output_extension = "so"
-
-  include_dirs = [
-    "$NETMANAGER_EXT_ROOT/interfaces/kits/c/net_trafficfilter",
-  ]
-
-  sources = [
-    "$NETMANAGER_EXT_ROOT/frameworks/c/net_trafficfilter/src/net_trafficfilter.cpp",
-    "$NETMANAGER_EXT_ROOT/frameworks/c/net_trafficfilter/src/net_trafficfilter_adapter.cpp",
-  ]
-
-  cflags = [
-    "-D_FORTIFY_SOURCE=2",
-    "-O2",
-  ]
-
-  cflags_cc = [
-    "-D_FORTIFY_SOURCE=2",
-    "-O2",
-  ]
-
-  deps = [
-    "$EXT_INNERKITS_ROOT/netfirewallclient:netfirewall_manager_if",
-  ]
-
-  external_deps = [
-    "c_utils:utils",
-    "hilog:libhilog",
-    "ipc:ipc_core",
-    "netmanager_base:net_manager_common",
-    "netmanager_base:net_native_manager_if",
-    "samgr:samgr_proxy",
-  ]
-
-  part_name = "netmanager_ext"
-  subsystem_name = "communication"
-  relative_install_dir = "ndk"
 }

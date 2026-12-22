@@ -24,6 +24,8 @@
 
 namespace OHOS {
 namespace NetManagerStandard {
+constexpr int32_t MOCK_INVALID_FD = -1;
+
 class MockNetFirewallServiceStub : public NetFirewallStub {
 public:
     int32_t SetNetFirewallPolicy(const int32_t userId, const sptr<NetFirewallPolicy> &status) override
@@ -162,11 +164,11 @@ public:
     }
 
     int32_t waterMarkRet_ = 0;
-    int32_t waterMarkMark_ = -1;
+    int32_t waterMarkMark_ = MOCK_INVALID_FD;
     int32_t GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd) override
     {
         /* 与真实实现一致：交付 dup 副本，原件仍归 mock 所有，由 fixture TearDown 关闭 */
-        fd = -1;
+        fd = MOCK_INVALID_FD;
         if (tproxyFd_ >= 0) {
             int32_t dupedFd = dup(tproxyFd_);
             if (dupedFd < 0) {
@@ -177,8 +179,57 @@ public:
         return tproxyRet_;
     }
 
+    int32_t CaptureSessionCreate(const NetsysNative::CaptureSessionConfig &config,
+        const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey, int32_t &ringbufFd) override
+    {
+        (void)config;
+        (void)clientToken;
+        (void)clientSessionKey;
+        ringbufFd = MOCK_INVALID_FD;
+        return 0;
+    }
+
+    int32_t CaptureConfigUpdate(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey,
+        const NetsysNative::CaptureSessionConfig &config) override
+    {
+        (void)clientToken;
+        (void)clientSessionKey;
+        (void)config;
+        return 0;
+    }
+
+    int32_t CaptureSessionDestroy(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey) override
+    {
+        (void)clientToken;
+        (void)clientSessionKey;
+        return 0;
+    }
+
+    int32_t CaptureStart(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey) override
+    {
+        (void)clientToken;
+        (void)clientSessionKey;
+        return 0;
+    }
+
+    int32_t CaptureStop(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey) override
+    {
+        (void)clientToken;
+        (void)clientSessionKey;
+        return 0;
+    }
+
+    int32_t CaptureGetStats(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey,
+        NetsysNative::CaptureStats &stats) override
+    {
+        (void)clientToken;
+        (void)clientSessionKey;
+        stats = {};
+        return 0;
+    }
+
     static inline int32_t tproxyRet_ = 0;
-    static inline int32_t tproxyFd_ = -1;
+    static inline int32_t tproxyFd_ = MOCK_INVALID_FD;
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

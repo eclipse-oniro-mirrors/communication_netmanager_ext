@@ -17,7 +17,12 @@ import("//foundation/communication/netmanager_ext/netmanager_ext_config.gni")
 group("unittest") {
   testonly = true
   if (netmanager_ext_feature_net_firewall) {
-    deps = [ "unittest/netfirewallmanager_test:unittest" ]
+    deps = [
+      "unittest/netfirewallmanager_test:unittest",
+      "unittest/netfirewall_capture_test:unittest",
+      "unittest/net_trafficfilter_capture_session_test:unittest",
+      "unittest/net_trafficfilter_ring_buffer_test:unittest",
+    ]
   }
 }
 
