@@ -22,9 +22,13 @@ ani_rs::ani_constructor! {
     namespace "@ohos.net.mdns.mdns"
     [
         "addLocalServiceSync": mdns::add_local_service,
+        "addLocalServiceByBundleNameSync": mdns::add_local_service_by_bundle_name,
         "removeLocalServiceSync": mdns::remove_local_service,
+        "removeLocalServiceByBundleNameSync": mdns::remove_local_service_by_bundle_name,
         "createDiscoveryServiceSync": mdns::create_discovery_service,
+        "getContextBundleNameSync": mdns::get_context_bundle_name,
         "resolveLocalServiceSync": mdns::resolve_local_service,
+        "resolveLocalServiceByServiceInfoSync": mdns::resolve_local_service_by_service_info,
 
     ]
     class "@ohos.net.mdns.mdns.DiscoveryServiceInner"
