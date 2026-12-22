@@ -38,9 +38,9 @@ use crate::wrapper;
 #[inline]
 pub fn is_stage_context(env: &AniEnv, ani_object: &AniObject) -> bool {
     // Cast to the appropriate types required by the C++ function
-    let env = env as *const AniEnv as *mut AniEnv as *mut wrapper::AniEnv;
-    let ani_object = ani_object as *const AniObject as *mut AniObject as *mut wrapper::AniObject;
-    unsafe { wrapper::ffi::IsStageContext(env, ani_object) }
+    let raw_env = env.inner as *mut wrapper::AniEnv;
+    let raw_object = ani_object.as_raw() as *mut wrapper::AniObject;
+    unsafe { wrapper::ffi::IsStageContext(raw_env, raw_object) }
 }
 
 pub struct Context {
@@ -61,17 +61,25 @@ impl Context {
     /// This function performs pointer casting and calls an unsafe C function.
     /// The caller must ensure that the provided environment and object are valid
     /// and properly initialized.
-    pub fn new(env: &AniEnv, ani_object: &AniObject) -> Self {
-        // Cast to the appropriate types required by the C++ function
-        let env = env as *const AniEnv as *mut AniEnv as *mut *mut wrapper::AniEnv;
-        let ani_object =
-            ani_object as *const AniObject as *mut AniObject as *mut wrapper::AniObject;
-        let inner = unsafe { wrapper::ffi::GetStageModeContext(env, ani_object) };
-        Self { inner }
+    pub fn new(env: &AniEnv, ani_object: &AniObject) -> Option<Self> {
+        if !is_stage_context(env, ani_object) {
+            return None;
+        }
+        let raw_env = env.inner as *mut wrapper::AniEnv;
+        let raw_object = ani_object.as_raw() as *mut wrapper::AniObject;
+        let inner = unsafe { wrapper::ffi::GetStageModeContext(raw_env, raw_object) };
+        if inner.is_null() {
+            return None;
+        }
+        Some(Self { inner })
     }
 
     /// Retrieves the bundle name associated with this context.
-    pub fn get_bundle_name(&self) -> String {
-        wrapper::ffi::GetBundleName(self.inner.clone())
+    pub fn get_bundle_name(&self) -> Option<String> {
+        if self.inner.is_null() {
+            return None;
+        }
+        Some(wrapper::ffi::GetBundleName(self.inner.clone()))
     }
 }
+

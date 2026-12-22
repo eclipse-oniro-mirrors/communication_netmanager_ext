@@ -375,20 +375,20 @@ bool IsStageContext(AniEnv *env, AniObject *obj)
     }
     ani_boolean stageMode;
     ani_status status = AbilityRuntime::IsStageContext(reinterpret_cast<ani_env *>(env),
-        *reinterpret_cast<ani_object *>(obj), stageMode);
+        reinterpret_cast<ani_object>(obj), stageMode);
     if (status != ANI_OK) {
         return false;
     }
     return stageMode == 1;
 }
 
-std::shared_ptr<AbilityRuntime::Context> GetStageModeContext(AniEnv **env, AniObject *obj)
+std::shared_ptr<AbilityRuntime::Context> GetStageModeContext(AniEnv *env, AniObject *obj)
 {
-    if (env == nullptr || *env == nullptr || obj == nullptr) {
+    if (env == nullptr || obj == nullptr) {
         return nullptr;
     }
-    return AbilityRuntime::GetStageModeContext(reinterpret_cast<ani_env *>(*env),
-                                               *reinterpret_cast<ani_object *>(obj));
+    return AbilityRuntime::GetStageModeContext(reinterpret_cast<ani_env *>(env),
+                                               reinterpret_cast<ani_object>(obj));
 }
 
 rust::String GetBundleName(std::shared_ptr<AbilityRuntime::Context> context)

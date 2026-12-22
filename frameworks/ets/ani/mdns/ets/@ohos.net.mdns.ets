@@ -80,52 +80,42 @@ export default namespace mdns {
 
   export function addLocalService(context: Context, serviceInfo: LocalServiceInfo,
     callback: AsyncCallback<LocalServiceInfo>): void {
-    let p1 = taskpool.execute((): LocalServiceInfo => {
-      return addLocalServiceSync(context, serviceInfo);
-    })
-    p1.then((content: Any) => {
-      callback(new BusinessError(), content as LocalServiceInfo);
-    }, (err: Error): void => {
-      callback(err as BusinessError, new LocalServiceInfoInner());
+    // The context must be resolved on the caller thread: passing an ArkTS
+    // Context into taskpool hands the native layer a stale ani_object and can
+    // crash in GetStageModeContext/GetBundleName. The callback stays
+    // asynchronous so that the behavior matches the previous taskpool version.
+    Promise.resolve().then(() => {
+      try {
+        let content = addLocalServiceSync(context, serviceInfo);
+        callback(new BusinessError(), content);
+      } catch (err) {
+        callback(err as BusinessError, new LocalServiceInfoInner());
+      }
     });
   }
 
   export function addLocalService(context: Context, serviceInfo: LocalServiceInfo): Promise<LocalServiceInfo> {
-    return new Promise<LocalServiceInfo>((resolve, reject) => {
-        taskpool.execute(() => {
-            return addLocalServiceSync(context, serviceInfo);
-        }).then((content: Any) => {
-            resolve(content as LocalServiceInfo);
-        }, (err: Error): void => {
-            reject(err as BusinessError);
-        });
-    });
+    return Promise.resolve().then(() => addLocalServiceSync(context, serviceInfo));
   }
 
   export native function removeLocalServiceSync(context: Context, serviceInfo: LocalServiceInfo): LocalServiceInfo;
 
   export function removeLocalService(context: Context, serviceInfo: LocalServiceInfo,
     callback: AsyncCallback<LocalServiceInfo>): void {
-    let p1 = taskpool.execute((): LocalServiceInfo => {
-      return removeLocalServiceSync(context, serviceInfo);
-    })
-    p1.then((content: Any) => {
-      callback(new BusinessError(), content as LocalServiceInfo);
-    }, (err: Error): void => {
-      callback(err as BusinessError, new LocalServiceInfoInner());
+    // See addLocalService: keep context resolution off taskpool, and keep the
+    // callback asynchronous.
+    Promise.resolve().then(() => {
+      try {
+        let content = removeLocalServiceSync(context, serviceInfo);
+        callback(new BusinessError(), content);
+      } catch (err) {
+        callback(err as BusinessError, new LocalServiceInfoInner());
+      }
     });
   }
 
   export function removeLocalService(context: Context, serviceInfo: LocalServiceInfo): Promise<LocalServiceInfo> {
-    return new Promise<LocalServiceInfo>((resolve, reject) => {
-        taskpool.execute(() => {
-            return removeLocalServiceSync(context, serviceInfo);
-        }).then((content: Any) => {
-            resolve(content as LocalServiceInfo);
-        }, (err: Error): void => {
-            reject(err as BusinessError);
-        });
-    });
+    return Promise.resolve().then(() => removeLocalServiceSync(context, serviceInfo));
   }
 
   export native function createDiscoveryServiceSync(context: Context, serviceType: string): DiscoveryService;

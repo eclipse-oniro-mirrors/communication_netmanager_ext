@@ -227,7 +227,7 @@ pub(crate) mod ffi {
 
         unsafe fn IsStageContext(env: *mut AniEnv, ani_object: *mut AniObject) -> bool;
         unsafe fn GetStageModeContext(
-            env: *mut *mut AniEnv,
+            env: *mut AniEnv,
             ani_object: *mut AniObject,
         ) -> SharedPtr<Context>;
         fn GetBundleName(context: SharedPtr<Context>) -> String;

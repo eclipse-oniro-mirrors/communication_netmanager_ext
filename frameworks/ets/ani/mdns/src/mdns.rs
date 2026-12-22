@@ -35,8 +35,11 @@ pub fn add_local_service(
     service_info: bridge::LocalServiceInfo,
 ) -> Result<bridge::LocalServiceInfo, BusinessError> {
     let context_obj = AniObject::from(context);
-    let context = Context::new(env, &context_obj);
-    let bundle_name = context.get_bundle_name();
+    let context = Context::new(env, &context_obj)
+        .ok_or_else(|| BusinessError::new_static(401, "The context is invalid"))?;
+    let bundle_name = context
+        .get_bundle_name()
+        .ok_or_else(|| BusinessError::new_static(401, "Failed to get the bundle name"))?;
     MDnsClient::add_local_service(bundle_name, service_info).map_err(convert_to_business_error)
 }
 
@@ -47,20 +50,21 @@ pub fn remove_local_service(
     service_info: bridge::LocalServiceInfo,
 ) -> Result<bridge::LocalServiceInfo, BusinessError> {
     let context_obj = AniObject::from(context);
-    let context = Context::new(env, &context_obj);
-    let bundle_name = context.get_bundle_name();
+    let context = Context::new(env, &context_obj)
+        .ok_or_else(|| BusinessError::new_static(401, "The context is invalid"))?;
+    let bundle_name = context
+        .get_bundle_name()
+        .ok_or_else(|| BusinessError::new_static(401, "Failed to get the bundle name"))?;
     MDnsClient::remove_local_service(bundle_name, service_info).map_err(convert_to_business_error)
 }
 
 #[ani_rs::native]
 pub fn create_discovery_service<'local>(
     env: &AniEnv<'local>,
-    context: AniRef<'local>,
+    _context: AniRef<'local>,
     service_type: String,
 ) -> Result<AniRef<'local>, BusinessError> {
-    let context_obj = AniObject::from(context);
-    let _context = Context::new(env, &context_obj);
-
+    // Discovery is keyed only by service type; the context is not consumed here.
     let native_ptr = MDnsClient::create_discovery_service(service_type)
         .map_err(convert_to_business_error)?;
 
@@ -78,11 +82,15 @@ pub fn create_discovery_service<'local>(
 #[ani_rs::native]
 pub fn resolve_local_service(
     env: &AniEnv,
-    context: AniRef,
+    _context: AniRef,
     service_info: bridge::LocalServiceInfo,
 ) -> Result<bridge::LocalServiceInfo, BusinessError> {
-    let context_obj = AniObject::from(context);
-    let _context = Context::new(env, &context_obj);
+    // Resolve does not consume the context either; dropping it keeps the
+    // taskpool worker from touching an ArkTS context it does not own.
+    // The parameter must stay named `env`: the macro injects the environment
+    // only for a parameter with this name, otherwise it treats the value as a
+    // normal argument and tries to deserialize it.
+    let _ = env;
     MDnsClient::resolve_local_service(service_info).map_err(convert_to_business_error)
 }
 
