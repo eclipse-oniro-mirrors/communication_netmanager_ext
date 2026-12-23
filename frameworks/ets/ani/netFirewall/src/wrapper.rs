@@ -16,6 +16,14 @@ use crate::bridge;
 pub struct NetFirewallClient;
 
 impl NetFirewallClient {
+    pub fn set_network_water_mark(mark: i32) -> Result<(), i32> {
+        let ret = ffi::SetNetworkWaterMark(mark);
+        if ret != 0 {
+            return Err(ret);
+        }
+        Ok(())
+    }
+
     pub fn set_net_firewall_policy(user_id: i32, policy: bridge::NetFirewallPolicy) -> Result<(), i32> {
         let ffi_policy = ffi::NetFirewallPolicyAni::from(policy);
         let ret = ffi::SetNetFirewallPolicy(user_id, &ffi_policy);
@@ -515,6 +523,7 @@ pub(crate) mod ffi {
     unsafe extern "C++" {
         include!("net_firewall_ani.h");
 
+        fn SetNetworkWaterMark(mark: i32) -> i32;
         fn SetNetFirewallPolicy(user_id: i32, policy: &NetFirewallPolicyAni) -> i32;
         fn GetNetFirewallPolicy(user_id: i32, policy: &mut NetFirewallPolicyAni) -> i32;
         fn AddNetFirewallRule(rule: &NetFirewallRuleAni, result: &mut i32) -> i32;

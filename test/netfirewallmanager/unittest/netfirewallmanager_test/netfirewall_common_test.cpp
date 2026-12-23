@@ -20,6 +20,8 @@
 #include "netfirewall_common.h"
 #include "net_manager_constants.h"
 #include <regex>
+#include <cmath>
+#include <limits>
 
 #include "net_firewall_rule_parse.h"
 #include "net_firewall_param_check.h"
@@ -1076,6 +1078,40 @@ HWTEST_F(NetFirewallRuleParseTest, ParseInterface002, TestSize.Level0)
     std::string interfaceName;
     NetFirewallRuleParse::ParseInterface(env, value, interfaceName);
     EXPECT_TRUE(interfaceName.empty());
+}
+
+HWTEST_F(RequestParamTest, NormalizeWaterMarkErrorCode001, TestSize.Level1)
+{
+    EXPECT_EQ(NormalizeWaterMarkErrorCode(FIREWALL_SUCCESS), FIREWALL_SUCCESS);
+    EXPECT_EQ(NormalizeWaterMarkErrorCode(FIREWALL_ERR_PERMISSION_DENIED), FIREWALL_ERR_PERMISSION_DENIED);
+    // 401 is not part of the documented watermark contract, so it is folded like any other unknown code.
+    EXPECT_EQ(NormalizeWaterMarkErrorCode(FIREWALL_ERR_PARAMETER_ERROR), FIREWALL_ERR_OPERATION_FAILED);
+    EXPECT_EQ(NormalizeWaterMarkErrorCode(NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED),
+        NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED);
+    EXPECT_EQ(NormalizeWaterMarkErrorCode(FIREWALL_ERR_INVALID_PARAMETER), FIREWALL_ERR_INVALID_PARAMETER);
+    EXPECT_EQ(NormalizeWaterMarkErrorCode(FIREWALL_ERR_OPERATION_FAILED), FIREWALL_ERR_OPERATION_FAILED);
+    EXPECT_EQ(NormalizeWaterMarkErrorCode(FIREWALL_ERR_INTERNAL), FIREWALL_ERR_INTERNAL);
+
+    // Transport failures are folded into the documented operation-failed code.
+    constexpr int32_t ipcDeadObject = -32;
+    EXPECT_EQ(NormalizeWaterMarkErrorCode(ipcDeadObject), FIREWALL_ERR_OPERATION_FAILED);
+    EXPECT_EQ(NormalizeWaterMarkErrorCode(NETMANAGER_EXT_ERR_GET_PROXY_FAIL), FIREWALL_ERR_OPERATION_FAILED);
+}
+
+HWTEST_F(RequestParamTest, IsValidWaterMarkValue001, TestSize.Level1)
+{
+    // Fractional, non-finite and out-of-range values are rejected before any int32_t cast.
+    EXPECT_FALSE(IsValidWaterMarkValue(3.5));
+    EXPECT_FALSE(IsValidWaterMarkValue(std::nan("")));
+    EXPECT_FALSE(IsValidWaterMarkValue(std::numeric_limits<double>::infinity()));
+    EXPECT_FALSE(IsValidWaterMarkValue(-std::numeric_limits<double>::infinity()));
+    EXPECT_FALSE(IsValidWaterMarkValue(4294967301.0));
+    EXPECT_FALSE(IsValidWaterMarkValue(-1.0));
+    EXPECT_FALSE(IsValidWaterMarkValue(9.0));
+
+    // The documented boundaries are the only accepted inputs.
+    EXPECT_TRUE(IsValidWaterMarkValue(static_cast<double>(NETWORK_WATER_MARK_MIN)));
+    EXPECT_TRUE(IsValidWaterMarkValue(static_cast<double>(NETWORK_WATER_MARK_DISABLED)));
 }
 }
 }

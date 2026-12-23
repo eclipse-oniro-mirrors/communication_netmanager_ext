@@ -34,13 +34,20 @@ int32_t GetMockNetworkWaterMarkResult();
 
 /**
  * Records the mark of the push that actually happened, so a case can assert both the value and how
- * many times the service re-applied it (e.g. after a netsysnative restart).
+ * many times the service re-applied it (e.g. after a netsysnative restart). The result is passed in
+ * by the caller so the recorded success and the returned value come from a single mocked read.
  */
-void RecordMockNetworkWaterMarkCall(int32_t mark);
+void RecordMockNetworkWaterMarkCall(int32_t mark, int32_t result);
 
 int32_t GetMockNetworkWaterMarkLastMark();
 
 int32_t GetMockNetworkWaterMarkCallCount();
+
+/**
+ * Counts the mocked pushes that returned success. A retry case can wait for this counter instead of
+ * the total call count, so a failed retry cannot be mistaken for a successful recovery.
+ */
+int32_t GetMockNetworkWaterMarkSuccessCount();
 } // namespace NetManagerStandard
 } // namespace OHOS
 

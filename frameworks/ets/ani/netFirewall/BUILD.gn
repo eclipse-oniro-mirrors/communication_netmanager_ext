@@ -32,7 +32,8 @@ ohos_static_library("netFirewall_ani_static") {
   sources = [
     "src/cxx/net_firewall_ani.cpp",
     "src/cxx/net_firewall_param_check.cpp",
-    "src/cxx/net_firewall_rule_parse.cpp"
+    "src/cxx/net_firewall_rule_parse.cpp",
+    "src/cxx/net_firewall_watermark.cpp"
   ]
   sources += get_target_outputs(":netFirewall_ani_cxx")
 
