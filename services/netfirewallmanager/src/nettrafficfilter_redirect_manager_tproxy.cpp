@@ -543,7 +543,7 @@ int32_t NetTrafficFilterRedirectManager::RebuildTproxyDataPlaneLocked(
             return TRAFFICFILTER_ERROR_NOT_FOUND;
         }
         NetTrafficFilterIptablesCommandBuilder::BuildTproxyJumpCommands(
-            chainBase, CalcUdpJumpPosition(redirectorId, redirector->GetPriority()), chainCmds);
+            chainBase, CalcUdpJumpPosition(redirectorId, redirector->GetPriority(), family), chainCmds);
     }
     if (AppendRulesAtomic(chainCmds, family) != TRAFFICFILTER_OK) {
         return OH_TRAFFICFILTER_ERROR_TPROXY_ERROR;

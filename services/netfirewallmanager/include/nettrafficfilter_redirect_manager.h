@@ -150,7 +150,8 @@ private:
         const TproxyResourceRes& allocated);
 
     /* AddRedirectRule 拆分 */
-    uint32_t CalcUdpJumpPosition(const std::string& redirectorId, uint32_t priority) const;
+    uint32_t CalcUdpJumpPosition(const std::string& redirectorId, uint32_t priority,
+        TrafficFilterIPFamily family) const;
     int32_t EnsureUdpTproxyBeforeAdd(const std::string& redirectorId,
         const TrafficFilterRedirectRule& rule, TrafficFilterIPFamily& udpFamily);
     int32_t ApplyUdpRuleAfterPrepare(std::unique_lock<std::mutex>& lock,

@@ -1069,15 +1069,13 @@ typedef struct OH_TrafficFilter_UdpTproxyRule {
     uint16_t tproxyLocalPort;
     /**
      * @brief TPROXY resource index (0 means SA auto-allocates; valid range is 1-255).
-     * The raw fwmark is derived internally. Legacy raw fwmark values in the TPROXY mark
-     * segment are also accepted for compatibility.
+     * The raw fwmark is derived internally.
      * @since 26.1.0
      */
     uint32_t tproxyMark;
     /**
      * @brief TPROXY policy routing table index (0 means SA auto-allocates; valid range is 1-255).
-     * The raw table ID is derived internally. Legacy raw table IDs (900-1155) are also
-     * accepted for compatibility.
+     * The raw table ID is derived internally.
      * @since 26.1.0
      */
     uint32_t tproxyTableId;
