@@ -20,7 +20,8 @@ export default class VpnExtensionAbility {
   public context: VpnExtensionContext = {};
 
   onCreate(want: Want): void {
-    console.info('VpnExtensionAbility onCreate, want:' + want.abilityName);
+    const abilityName = want?.abilityName ?? '';
+    console.info('VpnExtensionAbility onCreate, want:' + abilityName);
   }
 
   onDestroy(): void {
