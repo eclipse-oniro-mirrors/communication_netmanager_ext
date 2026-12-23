@@ -94,7 +94,6 @@ public:
 
     /**
      * 将对外逻辑编号（0=自动分配、1~255）归一化为内部原始 mark/tableId。
-     * 兼容旧版原始值：mark 仅允许 bit21-28，tableId 允许 900~1155。
      * @return false 表示取值非法
      */
     static bool NormalizeRequestedIds(uint32_t &mark, uint32_t &tableId);
