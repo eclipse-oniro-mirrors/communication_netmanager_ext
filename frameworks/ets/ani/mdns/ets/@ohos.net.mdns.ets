@@ -78,44 +78,100 @@ export default namespace mdns {
 
   export native function addLocalServiceSync(context: Context, serviceInfo: LocalServiceInfo): LocalServiceInfo;
 
+  native function addLocalServiceByBundleNameSync(bundleName: string,
+    serviceInfo: LocalServiceInfo): LocalServiceInfo;
+
+  native function getContextBundleNameSync(context: Context): string;
+
   export function addLocalService(context: Context, serviceInfo: LocalServiceInfo,
     callback: AsyncCallback<LocalServiceInfo>): void {
-    // The context must be resolved on the caller thread: passing an ArkTS
-    // Context into taskpool hands the native layer a stale ani_object and can
-    // crash in GetStageModeContext/GetBundleName. The callback stays
-    // asynchronous so that the behavior matches the previous taskpool version.
-    Promise.resolve().then(() => {
-      try {
-        let content = addLocalServiceSync(context, serviceInfo);
-        callback(new BusinessError(), content);
-      } catch (err) {
-        callback(err as BusinessError, new LocalServiceInfoInner());
-      }
+    let bundleName: string;
+    try {
+      bundleName = getContextBundleNameSync(context);
+    } catch (err) {
+      const e: BusinessError = (err as BusinessError)?.code ? err as BusinessError :
+        new BusinessError(401, 'The context is invalid');
+      Promise.resolve().then(() => {
+        callback(e, new LocalServiceInfoInner());
+      });
+      return;
+    }
+    taskpool.execute((): LocalServiceInfo => {
+      return addLocalServiceByBundleNameSync(bundleName, serviceInfo);
+    }).then((content: Any) => {
+      callback(new BusinessError(), content as LocalServiceInfo);
+    }, (err: Error) => {
+      callback(err as BusinessError, new LocalServiceInfoInner());
     });
   }
 
   export function addLocalService(context: Context, serviceInfo: LocalServiceInfo): Promise<LocalServiceInfo> {
-    return Promise.resolve().then(() => addLocalServiceSync(context, serviceInfo));
+    return new Promise<LocalServiceInfo>((resolve, reject) => {
+      let bundleName: string;
+      try {
+        bundleName = getContextBundleNameSync(context);
+      } catch (err) {
+        const e: BusinessError = (err as BusinessError)?.code ? err as BusinessError :
+          new BusinessError(401, 'The context is invalid');
+        reject(e);
+        return;
+      }
+      taskpool.execute((): LocalServiceInfo => {
+        return addLocalServiceByBundleNameSync(bundleName, serviceInfo);
+      }).then((content: Any) => {
+        resolve(content as LocalServiceInfo);
+      }, (err: Error) => {
+        reject(err as BusinessError);
+      });
+    });
   }
 
   export native function removeLocalServiceSync(context: Context, serviceInfo: LocalServiceInfo): LocalServiceInfo;
 
+  native function removeLocalServiceByBundleNameSync(bundleName: string,
+    serviceInfo: LocalServiceInfo): LocalServiceInfo;
+
   export function removeLocalService(context: Context, serviceInfo: LocalServiceInfo,
     callback: AsyncCallback<LocalServiceInfo>): void {
-    // See addLocalService: keep context resolution off taskpool, and keep the
-    // callback asynchronous.
-    Promise.resolve().then(() => {
-      try {
-        let content = removeLocalServiceSync(context, serviceInfo);
-        callback(new BusinessError(), content);
-      } catch (err) {
-        callback(err as BusinessError, new LocalServiceInfoInner());
-      }
+    let bundleName: string;
+    try {
+      bundleName = getContextBundleNameSync(context);
+    } catch (err) {
+      const e: BusinessError = (err as BusinessError)?.code ? err as BusinessError :
+        new BusinessError(401, 'The context is invalid');
+      Promise.resolve().then(() => {
+        callback(e, new LocalServiceInfoInner());
+      });
+      return;
+    }
+    taskpool.execute((): LocalServiceInfo => {
+      return removeLocalServiceByBundleNameSync(bundleName, serviceInfo);
+    }).then((content: Any) => {
+      callback(new BusinessError(), content as LocalServiceInfo);
+    }, (err: Error) => {
+      callback(err as BusinessError, new LocalServiceInfoInner());
     });
   }
 
   export function removeLocalService(context: Context, serviceInfo: LocalServiceInfo): Promise<LocalServiceInfo> {
-    return Promise.resolve().then(() => removeLocalServiceSync(context, serviceInfo));
+    return new Promise<LocalServiceInfo>((resolve, reject) => {
+      let bundleName: string;
+      try {
+        bundleName = getContextBundleNameSync(context);
+      } catch (err) {
+        const e: BusinessError = (err as BusinessError)?.code ? err as BusinessError :
+          new BusinessError(401, 'The context is invalid');
+        reject(e);
+        return;
+      }
+      taskpool.execute((): LocalServiceInfo => {
+        return removeLocalServiceByBundleNameSync(bundleName, serviceInfo);
+      }).then((content: Any) => {
+        resolve(content as LocalServiceInfo);
+      }, (err: Error) => {
+        reject(err as BusinessError);
+      });
+    });
   }
 
   export native function createDiscoveryServiceSync(context: Context, serviceType: string): DiscoveryService;
@@ -126,10 +182,13 @@ export default namespace mdns {
 
   export native function resolveLocalServiceSync(context: Context, serviceInfo: LocalServiceInfo): LocalServiceInfo;
 
+  native function resolveLocalServiceByServiceInfoSync(
+    serviceInfo: LocalServiceInfo): LocalServiceInfo;
+
   export function resolveLocalService(context: Context, serviceInfo: LocalServiceInfo,
     callback: AsyncCallback<LocalServiceInfo>): void {
     let p1 = taskpool.execute((): LocalServiceInfo => {
-      return resolveLocalServiceSync(context, serviceInfo);
+      return resolveLocalServiceByServiceInfoSync(serviceInfo);
     })
     p1.then((content: Any) => {
       callback(new BusinessError(), content as LocalServiceInfo);
@@ -141,7 +200,7 @@ export default namespace mdns {
   export function resolveLocalService(context: Context, serviceInfo: LocalServiceInfo): Promise<LocalServiceInfo> {
     return new Promise<LocalServiceInfo>((resolve, reject) => {
         taskpool.execute(() => {
-            return resolveLocalServiceSync(context, serviceInfo);
+            return resolveLocalServiceByServiceInfoSync(serviceInfo);
         }).then((content: Any) => {
             resolve(content as LocalServiceInfo);
         }, (err: Error): void => {
