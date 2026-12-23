@@ -243,6 +243,223 @@ int32_t NetFirewallProxy::GetNetFirewallRule(const int32_t userId, const int32_t
     return FIREWALL_SUCCESS;
 }
 
+int32_t NetFirewallProxy::CreateNetFirewallChain(const sptr<NetFirewallChainConfig> &chain, int32_t &chainId)
+{
+    if (chain == nullptr) {
+        return NETMANAGER_EXT_ERR_LOCAL_PTR_NULL;
+    }
+    MessageParcel data;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    if (!chain->Marshalling(data)) {
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    sptr<IRemoteObject> remote = Remote();
+    if (remote == nullptr) {
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = remote->SendRequest(static_cast<uint32_t>(CREATE_NET_FIREWALL_CHAIN), data, reply, option);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    if (!reply.ReadInt32(chainId)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallProxy::DeleteNetFirewallChain(int32_t chainId)
+{
+    MessageParcel data;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    if (!data.WriteInt32(chainId)) {
+        return NETMANAGER_EXT_ERR_WRITE_DATA_FAIL;
+    }
+    sptr<IRemoteObject> remote = Remote();
+    if (remote == nullptr) {
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = remote->SendRequest(static_cast<uint32_t>(DELETE_NET_FIREWALL_CHAIN), data, reply, option);
+    return ret;
+}
+
+int32_t NetFirewallProxy::UpdateNetFirewallChain(int32_t chainId, const sptr<NetFirewallChainUpdateConfig> &chain)
+{
+    if (chain == nullptr) {
+        return NETMANAGER_EXT_ERR_LOCAL_PTR_NULL;
+    }
+    MessageParcel data;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    if (!data.WriteInt32(chainId) || !chain->Marshalling(data)) {
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    sptr<IRemoteObject> remote = Remote();
+    if (remote == nullptr) {
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = remote->SendRequest(static_cast<uint32_t>(UPDATE_NET_FIREWALL_CHAIN), data, reply, option);
+    return ret;
+}
+
+int32_t NetFirewallProxy::GetNetFirewallChains(std::vector<sptr<NetFirewallChainInfo>> &chains)
+{
+    MessageParcel data;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    sptr<IRemoteObject> remote = Remote();
+    if (remote == nullptr) {
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = remote->SendRequest(static_cast<uint32_t>(GET_NET_FIREWALL_CHAINS), data, reply, option);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    uint32_t size = 0;
+    if (!reply.ReadUint32(size)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    if (size > static_cast<uint32_t>(FIREWALL_CHAIN_MAX)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    chains.clear();
+    chains.reserve(size);
+    for (uint32_t i = 0; i < size; i++) {
+        sptr<NetFirewallChainInfo> chain = NetFirewallChainInfo::Unmarshalling(reply);
+        if (chain == nullptr) {
+            return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+        }
+        chains.emplace_back(chain);
+    }
+    return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallProxy::GetNetFirewallChainRules(int32_t chainId, const sptr<RequestParam> &requestParam,
+    sptr<FirewallRulePage> &info, int32_t ownerAppId)
+{
+    // LCOV_EXCL_START
+    if (requestParam == nullptr) {
+        NETMGR_EXT_LOG_E("requestParam is null");
+        return NETMANAGER_EXT_ERR_LOCAL_PTR_NULL;
+    }
+    // LCOV_EXCL_STOP
+    MessageParcel data;
+    if (!data.WriteInterfaceToken(GetDescriptor()) || !data.WriteInt32(chainId) || !data.WriteInt32(ownerAppId)) {
+        NETMGR_EXT_LOG_E("GetNetFirewallChainRules WriteInterfaceToken failed");
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    if (!requestParam->Marshalling(data)) {
+        NETMGR_EXT_LOG_E("GetNetFirewallChainRules proxy Marshalling failed");
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    sptr<IRemoteObject> remote = Remote();
+    if (remote == nullptr) {
+        NETMGR_EXT_LOG_E("Remote is null");
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = remote->SendRequest(static_cast<uint32_t>(GET_NET_FIREWALL_CHAIN_RULES), data, reply, option);
+    if (ret != FIREWALL_SUCCESS) {
+        NETMGR_EXT_LOG_E("proxy SendRequest failed, error code: [%{public}d]", ret);
+        return ret;
+    }
+    info = FirewallRulePage::Unmarshalling(reply);
+    if (info == nullptr) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallProxy::BeginNetFirewallChainTransaction(int32_t chainId)
+{
+    MessageParcel data;
+    if (!data.WriteInterfaceToken(GetDescriptor()) || !data.WriteInt32(chainId)) {
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    sptr<IRemoteObject> remote = Remote();
+    if (remote == nullptr) {
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    return remote->SendRequest(static_cast<uint32_t>(BEGIN_NET_FIREWALL_CHAIN_TRANSACTION),
+        data, reply, option);
+}
+
+int32_t NetFirewallProxy::AddNetFirewallChainRule(int32_t chainId, const sptr<NetFirewallRule> &rule,
+    int32_t &ruleId)
+{
+    if (rule == nullptr) {
+        return NETMANAGER_EXT_ERR_LOCAL_PTR_NULL;
+    }
+    MessageParcel data;
+    if (!data.WriteInterfaceToken(GetDescriptor()) || !data.WriteInt32(chainId) ||
+        !rule->Marshalling(data)) {
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    sptr<IRemoteObject> remote = Remote();
+    if (remote == nullptr) {
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = remote->SendRequest(static_cast<uint32_t>(ADD_NET_FIREWALL_CHAIN_RULE),
+        data, reply, option);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    if (!reply.ReadInt32(ruleId)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallProxy::CommitNetFirewallChainTransaction(int32_t chainId)
+{
+    MessageParcel data;
+    if (!data.WriteInterfaceToken(GetDescriptor()) || !data.WriteInt32(chainId)) {
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    sptr<IRemoteObject> remote = Remote();
+    if (remote == nullptr) {
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    return remote->SendRequest(static_cast<uint32_t>(COMMIT_NET_FIREWALL_CHAIN_TRANSACTION),
+        data, reply, option);
+}
+
+int32_t NetFirewallProxy::AbortNetFirewallChainTransaction(int32_t chainId)
+{
+    MessageParcel data;
+    if (!data.WriteInterfaceToken(GetDescriptor()) || !data.WriteInt32(chainId)) {
+        return NETMANAGER_EXT_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    sptr<IRemoteObject> remote = Remote();
+    if (remote == nullptr) {
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    return remote->SendRequest(static_cast<uint32_t>(ABORT_NET_FIREWALL_CHAIN_TRANSACTION),
+        data, reply, option);
+}
+
 int32_t NetFirewallProxy::GetInterceptRecords(const int32_t userId, const sptr<RequestParam> &requestParam,
     sptr<InterceptRecordPage> &info)
 {

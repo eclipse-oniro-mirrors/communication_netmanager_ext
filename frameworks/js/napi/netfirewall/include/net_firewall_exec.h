@@ -19,9 +19,16 @@
 #include <napi/native_api.h>
 
 #include "add_netfirewall_rule_context.h"
+#include "add_chain_rule_context.h"
+#include "chain_transaction_context.h"
+#include "create_chain_context.h"
+#include "delete_chain_context.h"
+#include "get_chains_context.h"
+#include "update_chain_context.h"
 #include "delete_netfirewall_rule_context.h"
 #include "get_all_intercept_records_context.h"
 #include "get_all_netfirewall_rules_context.h"
+#include "get_chain_rules_context.h"
 #include "get_netfirewall_rule_context.h"
 #include "get_netfirewall_policy_context.h"
 #include "set_netfirewall_policy_context.h"
@@ -61,6 +68,42 @@ napi_value GetNetFirewallRuleCallback(GetNetFirewallRuleContext *context);
 bool ExecGetInterceptRecords(GetInterceptRecordsContext *context);
 
 napi_value GetInterceptRecordCallbacks(GetInterceptRecordsContext *context);
+
+bool ExecGetNetFirewallChainRules(GetNetFirewallChainRulesContext *context);
+
+napi_value GetNetFirewallChainRulesCallback(GetNetFirewallChainRulesContext *context);
+
+bool ExecCreateChain(CreateChainContext *context);
+
+napi_value CreateChainCallback(CreateChainContext *context);
+
+bool ExecDeleteChain(DeleteChainContext *context);
+
+napi_value DeleteChainCallback(DeleteChainContext *context);
+
+bool ExecUpdateChain(UpdateChainContext *context);
+
+napi_value UpdateChainCallback(UpdateChainContext *context);
+
+bool ExecGetChains(GetChainsContext *context);
+
+napi_value GetChainsCallback(GetChainsContext *context);
+
+bool ExecBeginChainTransaction(ChainTransactionContext *context);
+
+napi_value BeginChainTransactionCallback(ChainTransactionContext *context);
+
+bool ExecAddChainRule(AddChainRuleContext *context);
+
+napi_value AddChainRuleCallback(AddChainRuleContext *context);
+
+bool ExecCommitChainTransaction(ChainTransactionContext *context);
+
+napi_value CommitChainTransactionCallback(ChainTransactionContext *context);
+
+bool ExecAbortChainTransaction(ChainTransactionContext *context);
+
+napi_value AbortChainTransactionCallback(ChainTransactionContext *context);
 } // namespace NetFirewallExec
 } // namespace NetManagerStandard
 } // namespace OHOS

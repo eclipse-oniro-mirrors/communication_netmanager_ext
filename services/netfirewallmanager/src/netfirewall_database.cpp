@@ -15,11 +15,85 @@
 
 #include <filesystem>
 #include <system_error>
+#include <vector>
 
 #include "netmgr_ext_log_wrapper.h"
 #include "netfirewall_database.h"
 
 using namespace OHOS::NativeRdb;
+
+namespace {
+constexpr int32_t COLUMN_NAME_INDEX = 1;
+
+struct ColumnDefinition {
+    const char *name;
+    const char *type;
+};
+
+bool IsColumnExist(OHOS::NativeRdb::RdbStore &store, const std::string &tableName,
+    const std::string &columnName, bool &exist)
+{
+    std::string checkSql = "PRAGMA table_info(" + tableName + ")";
+    auto resultSet = store.QuerySql(checkSql);
+    if (resultSet == nullptr) {
+        NETMGR_EXT_LOG_E("query column info of %{public}s failed", tableName.c_str());
+        return false;
+    }
+    exist = false;
+    bool success = true;
+    if (resultSet->GoToFirstRow() == OHOS::NativeRdb::E_OK) {
+        do {
+            std::string name;
+            if (resultSet->GetString(COLUMN_NAME_INDEX, name) != OHOS::NativeRdb::E_OK) {
+                NETMGR_EXT_LOG_E("read column name of %{public}s failed", tableName.c_str());
+                success = false;
+                break;
+            }
+            if (name == columnName) {
+                exist = true;
+                break;
+            }
+        } while (resultSet->GoToNextRow() == OHOS::NativeRdb::E_OK);
+    }
+    resultSet->Close();
+    return success;
+}
+
+int32_t AddColumnIfNotExist(OHOS::NativeRdb::RdbStore &store, const std::string &tableName,
+    const std::string &columnName, const std::string &columnType)
+{
+    bool exist = false;
+    if (!IsColumnExist(store, tableName, columnName, exist)) {
+        NETMGR_EXT_LOG_E("check column %{public}s of %{public}s failed", columnName.c_str(), tableName.c_str());
+        return OHOS::NativeRdb::E_ERROR;
+    }
+    if (exist) {
+        NETMGR_EXT_LOG_I("column %{public}s of %{public}s exists", columnName.c_str(), tableName.c_str());
+        return OHOS::NativeRdb::E_OK;
+    }
+    std::string alterSql = "ALTER TABLE " + tableName + " ADD COLUMN " + columnName + " " + columnType;
+    int32_t ret = store.ExecuteSql(alterSql);
+    if (ret != OHOS::NativeRdb::E_OK) {
+        NETMGR_EXT_LOG_E("add column %{public}s to %{public}s failed: %{public}d", columnName.c_str(),
+            tableName.c_str(), ret);
+        return ret;
+    }
+    NETMGR_EXT_LOG_I("add column %{public}s to %{public}s success", columnName.c_str(), tableName.c_str());
+    return OHOS::NativeRdb::E_OK;
+}
+
+int32_t AddColumnsIfNotExist(OHOS::NativeRdb::RdbStore &store, const std::string &tableName,
+    const std::vector<ColumnDefinition> &columns)
+{
+    for (const auto &column : columns) {
+        int32_t ret = AddColumnIfNotExist(store, tableName, column.name, column.type);
+        if (ret != OHOS::NativeRdb::E_OK) {
+            return ret;
+        }
+    }
+    return OHOS::NativeRdb::E_OK;
+}
+} // namespace
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -87,10 +161,14 @@ int32_t NetFirewallDataBase::Commit()
         NETMGR_EXT_LOG_E("Commit store_ is nullptr");
         return FIREWALL_RDB_NO_INIT;
     }
+    bool wasInTransaction = store_->IsInTransaction();
     int32_t ret = store_->Commit();
     if (ret != OHOS::NativeRdb::E_OK) {
         NETMGR_EXT_LOG_E("Commit fail :%{public}d", ret);
         return FIREWALL_RDB_EXECUTE_FAILTURE;
+    }
+    if (wasInTransaction && transactionDirty_.exchange(false)) {
+        BackupDatebase();
     }
     return FIREWALL_OK;
 }
@@ -102,6 +180,7 @@ int32_t NetFirewallDataBase::RollBack()
         return FIREWALL_RDB_NO_INIT;
     }
     int32_t ret = store_->RollBack();
+    transactionDirty_.store(false);
     if (ret != OHOS::NativeRdb::E_OK) {
         NETMGR_EXT_LOG_E("RollBack fail :%{public}d", ret);
         return FIREWALL_RDB_EXECUTE_FAILTURE;
@@ -128,8 +207,12 @@ int64_t NetFirewallDataBase::Insert(const OHOS::NativeRdb::ValuesBucket &insertV
         NETMGR_EXT_LOG_E("Insert ret :%{public}d", ret);
         return FIREWALL_RDB_EXECUTE_FAILTURE;
     }
-    if (tableName == FIREWALL_TABLE_NAME) {
-        BackupDatebase();
+    if (tableName == FIREWALL_TABLE_NAME || tableName == FIREWALL_CHAIN_TABLE) {
+        if (store_->IsInTransaction()) {
+            transactionDirty_.store(true);
+        } else {
+            BackupDatebase();
+        }
     }
     return outRowId;
 }
@@ -154,8 +237,12 @@ int32_t NetFirewallDataBase::Update(const std::string &tableName, int32_t &chang
         NETMGR_EXT_LOG_E("Update(whereClause) ret :%{public}d", ret);
         return FIREWALL_RDB_EXECUTE_FAILTURE;
     }
-    if (tableName == FIREWALL_TABLE_NAME) {
-        BackupDatebase();
+    if (tableName == FIREWALL_TABLE_NAME || tableName == FIREWALL_CHAIN_TABLE) {
+        if (store_->IsInTransaction()) {
+            transactionDirty_.store(true);
+        } else {
+            BackupDatebase();
+        }
     }
     return FIREWALL_OK;
 }
@@ -179,8 +266,12 @@ int32_t NetFirewallDataBase::Delete(const std::string &tableName, int32_t &chang
         NETMGR_EXT_LOG_E("Delete(whereClause) ret :%{public}d", ret);
         return FIREWALL_RDB_EXECUTE_FAILTURE;
     }
-    if (tableName == FIREWALL_TABLE_NAME) {
-        BackupDatebase();
+    if (tableName == FIREWALL_TABLE_NAME || tableName == FIREWALL_CHAIN_TABLE) {
+        if (store_->IsInTransaction()) {
+            transactionDirty_.store(true);
+        } else {
+            BackupDatebase();
+        }
     }
     return FIREWALL_OK;
 }
@@ -291,6 +382,8 @@ int32_t NetFirewallDataBaseCallBack::OnCreate(OHOS::NativeRdb::RdbStore &store)
     std::map<std::string, std::string> netfirewallTableMap;
     netfirewallTableMap.insert(std::pair<std::string, std::string>(FIREWALL_TABLE_NAME, CREATE_FIREWALL_TABLE));
     netfirewallTableMap.insert(std::pair<std::string, std::string>(INTERCEPT_RECORD_TABLE, CREATE_RECORD_TABLE));
+    netfirewallTableMap.insert(std::pair<std::string, std::string>(FIREWALL_CHAIN_TABLE, CREATE_CHAIN_TABLE));
+    netfirewallTableMap.insert(std::pair<std::string, std::string>(FIREWALL_META_TABLE, CREATE_FIREWALL_META_TABLE));
     for (const auto &pair : netfirewallTableMap) {
         std::string sql = pair.second;
         int32_t ret = store.ExecuteSql(sql);
@@ -300,45 +393,67 @@ int32_t NetFirewallDataBaseCallBack::OnCreate(OHOS::NativeRdb::RdbStore &store)
         }
         NETMGR_EXT_LOG_D("DB OnCreate Done %{public}s ", pair.first.c_str());
     }
+    int32_t idxRet = store.ExecuteSql(CREATE_INTERCEPT_RULEID_INDEX);
+    if (idxRet != OHOS::NativeRdb::E_OK) {
+        NETMGR_EXT_LOG_E("OnCreate idx_intercept_ruleId failed: %{public}d", idxRet);
+        return FIREWALL_RDB_EXECUTE_FAILTURE;
+    }
     return FIREWALL_OK;
 }
 
 int32_t NetFirewallDataBaseCallBack::OnUpgrade(OHOS::NativeRdb::RdbStore &store, int32_t oldVersion, int32_t newVersion)
 {
-    NETMGR_EXT_LOG_D("DB OnUpgrade Enter");
-    if (newVersion != DATABASE_NEW_VERSION) {
+    NETMGR_EXT_LOG_D("DB OnUpgrade Enter: %{public}d -> %{public}d", oldVersion, newVersion);
+    if (newVersion != DATABASE_NEW_VERSION || oldVersion >= newVersion) {
         return FIREWALL_OK;
     }
 
-    const std::string columnName = "interface";
-    std::string checkSql = "PRAGMA table_info(" + std::string(FIREWALL_TABLE_NAME) + ")";
-    bool columnExists = false;
-    auto resultSet = store.QuerySql(checkSql);
-    if (resultSet != nullptr && resultSet->GoToFirstRow() == OHOS::NativeRdb::E_OK) {
-        do {
-            std::string name;
-            resultSet->GetString(1, name);
-            if (name == columnName) {
-                columnExists = true;
-                NETMGR_EXT_LOG_I("OnUpgrade column '%{public}s' already exists, skip add.", columnName.c_str());
-                break;
-            }
-        } while (resultSet->GoToNextRow() == OHOS::NativeRdb::E_OK);
+    // v1 -> v2: interface column of firewallRule
+    int32_t ret = AddColumnIfNotExist(store, FIREWALL_TABLE_NAME, "interface", "TEXT");
+    if (ret != OHOS::NativeRdb::E_OK) {
+        return ret;
     }
 
-    if (resultSet) {
-        resultSet->Close();
+    const std::vector<ColumnDefinition> ruleColumns = {
+        { "chainId", "INTEGER NOT NULL DEFAULT 0" },
+        { "priority", "INTEGER NOT NULL DEFAULT 0" },
+        { "isLogEnabled", "INTEGER NOT NULL DEFAULT 0" },
+        { "ownerAppId", "INTEGER NOT NULL DEFAULT -1" },
+    };
+    ret = AddColumnsIfNotExist(store, FIREWALL_TABLE_NAME, ruleColumns);
+    if (ret != OHOS::NativeRdb::E_OK) {
+        return ret;
     }
 
-    if (!columnExists) {
-        std::string alterSql = "ALTER TABLE " + std::string(FIREWALL_TABLE_NAME) +
-            " ADD COLUMN " + columnName + " TEXT";
-        int32_t ret = store.ExecuteSql(alterSql);
-        if (ret != OHOS::NativeRdb::E_OK) {
-            NETMGR_EXT_LOG_E("OnUpgrade add interface column failed: %{public}d", ret);
-            return ret;
-        }
-        NETMGR_EXT_LOG_I("OnUpgrade add interface column success");
+    // v2 -> v3: hit information columns of interceptRecord
+    const std::vector<ColumnDefinition> recordColumns = {
+        { "ruleId", "INTEGER NOT NULL DEFAULT 0" },
+        { "chainId", "INTEGER NOT NULL DEFAULT 0" },
+        { "action", "INTEGER NOT NULL DEFAULT -1" },
+        { "ownerAppId", "INTEGER NOT NULL DEFAULT -1" },
+    };
+    ret = AddColumnsIfNotExist(store, INTERCEPT_RECORD_TABLE, recordColumns);
+    if (ret != OHOS::NativeRdb::E_OK) {
+        return ret;
+    }
+
+    // v2 -> v3: firewallChain table
+    ret = store.ExecuteSql(CREATE_CHAIN_TABLE);
+    if (ret != OHOS::NativeRdb::E_OK) {
+        NETMGR_EXT_LOG_E("OnUpgrade create firewallChain table failed: %{public}d", ret);
+        return ret;
+    }
+    // v2 -> v3: firewallMeta table and interceptRecord.ruleId index (ruleId allocator
+    // watermark); introduced together with version 3, so no per-open supplement is needed.
+    ret = store.ExecuteSql(CREATE_FIREWALL_META_TABLE);
+    if (ret != OHOS::NativeRdb::E_OK) {
+        NETMGR_EXT_LOG_E("OnUpgrade create firewallMeta table failed: %{public}d", ret);
+        return ret;
+    }
+    ret = store.ExecuteSql(CREATE_INTERCEPT_RULEID_INDEX);
+    if (ret != OHOS::NativeRdb::E_OK) {
+        NETMGR_EXT_LOG_E("OnUpgrade create idx_intercept_ruleId failed: %{public}d", ret);
+        return ret;
     }
     return FIREWALL_OK;
 }

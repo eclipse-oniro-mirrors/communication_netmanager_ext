@@ -85,6 +85,7 @@ netfirewall_manager_external_deps = [
   "relational_store:native_rdb",
   "safwk:system_ability_fwk",
   "samgr:samgr_proxy",
+  "security_guard:libsg_collect_sdk",
 ]
 
 ohos_shared_library("netfirewall_manager") {

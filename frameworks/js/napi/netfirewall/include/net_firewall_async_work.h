@@ -52,6 +52,42 @@ void GetNetFirewallRuleCallback(napi_env env, napi_status status, void *data);
 void ExecGetInterceptRecords(napi_env env, void *data);
 
 void GetInterceptRecordCallbacks(napi_env env, napi_status status, void *data);
+
+void ExecGetNetFirewallChainRules(napi_env env, void *data);
+
+void GetNetFirewallChainRulesCallback(napi_env env, napi_status status, void *data);
+
+void ExecCreateChain(napi_env env, void *data);
+
+void CreateChainCallback(napi_env env, napi_status status, void *data);
+
+void ExecDeleteChain(napi_env env, void *data);
+
+void DeleteChainCallback(napi_env env, napi_status status, void *data);
+
+void ExecUpdateChain(napi_env env, void *data);
+
+void UpdateChainCallback(napi_env env, napi_status status, void *data);
+
+void ExecGetChains(napi_env env, void *data);
+
+void GetChainsCallback(napi_env env, napi_status status, void *data);
+
+void ExecBeginChainTransaction(napi_env env, void *data);
+
+void BeginChainTransactionCallback(napi_env env, napi_status status, void *data);
+
+void ExecAddChainRule(napi_env env, void *data);
+
+void AddChainRuleCallback(napi_env env, napi_status status, void *data);
+
+void ExecCommitChainTransaction(napi_env env, void *data);
+
+void CommitChainTransactionCallback(napi_env env, napi_status status, void *data);
+
+void ExecAbortChainTransaction(napi_env env, void *data);
+
+void AbortChainTransactionCallback(napi_env env, napi_status status, void *data);
 } // namespace NetFirewallAsyncWork
 } // namespace NetManagerStandard
 } // namespace OHOS

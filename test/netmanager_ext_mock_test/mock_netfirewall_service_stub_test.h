@@ -64,6 +64,52 @@ public:
         return 0;
     }
 
+    int32_t CreateNetFirewallChain(const sptr<NetFirewallChainConfig> &chain, int32_t &chainId) override
+    {
+        return 0;
+    }
+
+    int32_t DeleteNetFirewallChain(int32_t chainId) override
+    {
+        return 0;
+    }
+
+    int32_t UpdateNetFirewallChain(int32_t chainId, const sptr<NetFirewallChainUpdateConfig> &chain) override
+    {
+        return 0;
+    }
+
+    int32_t GetNetFirewallChains(std::vector<sptr<NetFirewallChainInfo>> &chains) override
+    {
+        return 0;
+    }
+
+    int32_t GetNetFirewallChainRules(int32_t chainId, const sptr<RequestParam> &requestParam,
+        sptr<FirewallRulePage> &info, int32_t ownerAppId) override
+    {
+        return 0;
+    }
+
+    int32_t BeginNetFirewallChainTransaction(int32_t chainId) override
+    {
+        return 0;
+    }
+
+    int32_t AddNetFirewallChainRule(int32_t chainId, const sptr<NetFirewallRule> &rule, int32_t &ruleId) override
+    {
+        return 0;
+    }
+
+    int32_t CommitNetFirewallChainTransaction(int32_t chainId) override
+    {
+        return 0;
+    }
+
+    int32_t AbortNetFirewallChainTransaction(int32_t chainId) override
+    {
+        return 0;
+    }
+
     int32_t GetInterceptRecords(const int32_t userId, const sptr<RequestParam> &requestParam,
         sptr<InterceptRecordPage> &info) override
     {

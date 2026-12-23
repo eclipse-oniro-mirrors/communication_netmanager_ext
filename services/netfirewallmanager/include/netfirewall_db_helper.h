@@ -16,6 +16,7 @@
 #ifndef FIREWALL_DB_HELPER_H
 #define FIREWALL_DB_HELPER_H
 
+#include <mutex>
 #include <string>
 
 #include "netfirewall_database.h"
@@ -53,6 +54,10 @@ struct NetFirewallRuleInfo {
     int32_t domainsIndex;
     int32_t userIdIndex;
     int32_t interfaceIndex;
+    int32_t chainIdIndex;
+    int32_t priorityIndex;
+    int32_t isLogEnabledIndex;
+    int32_t ownerAppIdIndex;
 };
 
 // Intercept the structure of records in the database
@@ -68,6 +73,25 @@ struct NetInterceptRecordInfo {
     int32_t appUidIndex;
     int32_t domainIndex;
     int32_t interfaceIndex;
+    int32_t ruleIdIndex;
+    int32_t chainIdIndex;
+    int32_t actionIndex;
+    int32_t ownerAppIdIndex;
+};
+
+struct NetFirewallChainTableInfo {
+    int32_t rowCount;
+    int32_t chainIdIndex;
+    int32_t nameIndex;
+    int32_t priorityIndex;
+    int32_t defaultActionInIndex;
+    int32_t defaultActionOutIndex;
+    int32_t ownerAppIdIndex;
+    int32_t creatorAppIdIndex;
+    int32_t authorizedAppIdsIndex;
+    int32_t ruleCountIndex;
+    int32_t createTimeIndex;
+    int32_t usageAppIdsIndex;
 };
 
 // save to database @see NetFirewallIpParam
@@ -137,9 +161,11 @@ public:
      * Query all rules
      *
      * @param rules List of rules obtained from query
+     * @param ownerAppId Rule owner filter, negative ownerAppId means no filter
      * @return Returns 0 success. Otherwise fail
      */
-    int32_t QueryAllFirewallRuleRecord(std::vector<NetFirewallRule> &rules);
+    int32_t QueryAllFirewallRuleRecord(std::vector<NetFirewallRule> &rules,
+        int32_t ownerAppId = FIREWALL_OWNER_QUERY_ALL);
 
     /**
      * Query firewall rule
@@ -147,31 +173,47 @@ public:
      * @param ruleId Rule id
      * @param userId User id
      * @param rules List of rules obtained from query
+     * @param ownerAppId Rule owner filter, negative ownerAppId means no filter
      * @return Returns 0 success. Otherwise fail
      */
-    int32_t QueryFirewallRuleRecord(int32_t ruleId, int32_t userId, std::vector<NetFirewallRule> &rules);
+    int32_t QueryFirewallRuleRecord(int32_t ruleId, int32_t userId, std::vector<NetFirewallRule> &rules,
+        int32_t ownerAppId = FIREWALL_OWNER_QUERY_ALL);
 
     /**
      * Paging query firewall rules
      *
      * @param userId User id
      * @param requestParam Pagination query input
-     * @param rules List of rules obtained from query
+     * @param info Page data obtained from query
+     * @param ownerAppId Rule owner filter, negative ownerAppId means no filter
      * @return Returns 0 success. Otherwise fail
      */
     int32_t QueryFirewallRule(const int32_t userId, const sptr<RequestParam> &requestParam,
-        sptr<FirewallRulePage> &info);
+        sptr<FirewallRulePage> &info, int32_t ownerAppId = FIREWALL_OWNER_QUERY_ALL);
+
+    /**
+     * Paging query rules of one chain
+     *
+     * @param chainId Chain id, 0 for the default chain
+     * @param requestParam Pagination query input
+     * @param info Page data obtained from query
+     * @param ownerAppId Rule owner filter, negative ownerAppId means no filter
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t QueryFirewallRuleByChainId(int32_t chainId, const sptr<RequestParam> &requestParam,
+        sptr<FirewallRulePage> &info, int32_t ownerAppId = FIREWALL_OWNER_QUERY_ALL);
 
     /**
      * Paging query interception records
      *
      * @param userId User id
      * @param requestParam Pagination query input
-     * @param rules List of record obtained from query
+     * @param info Page data obtained from query
+     * @param ownerAppId Record owner filter, negative ownerAppId means no filter
      * @return Returns 0 success. Otherwise fail
      */
     int32_t QueryInterceptRecord(const int32_t userId, const sptr<RequestParam> &requestParam,
-        sptr<InterceptRecordPage> &info);
+        sptr<InterceptRecordPage> &info, int32_t ownerAppId = FIREWALL_OWNER_QUERY_ALL);
 
     /**
      * Query the number of firewall rules for a specified user
@@ -254,6 +296,132 @@ public:
     int32_t DeleteInterceptRecord(int32_t userId);
 
     /**
+     * Add firewall chain record, the default chain(chainId = 0) is not persisted
+     *
+     * @param chain Chain configuration
+     * @param creatorAppId Creator appId filled by the service, immutable
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t AddFirewallChainRecord(const NetFirewallChainConfig &chain,
+                                   int32_t creatorAppId = FIREWALL_OWNER_APP_ID_NONE);
+
+    /**
+     * Restore firewall chain record, used to roll back a deleted chain
+     *
+     * @param chain Chain to restore; creatorAppId and createTime are persisted as is
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t RestoreFirewallChainRecord(const NetFirewallChainInfo &chain);
+
+    /**
+     * Update firewall chain record, creatorAppId and createTime are immutable
+     *
+     * @param chain Chain configuration merged by the service; an empty name is written explicitly
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t UpdateFirewallChainRecord(const NetFirewallChainConfig &chain);
+
+    /**
+     * Delete firewall chain record, the default chain(chainId = 0) can not be deleted
+     *
+     * @param chainId Chain id
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t DeleteFirewallChainRecord(int32_t chainId);
+
+    /**
+     * Query all chains, the result is sorted by priority and chainId in ascending order.
+     * ruleCount and usageAppIds are aggregated from the rule table, while the default chain
+     * is synthesized by the service and is not included in the result.
+     *
+     * @param chains List of chains obtained from query
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t QueryAllFirewallChainInfo(std::vector<NetFirewallChainInfo> &chains);
+
+    /**
+     * Does the specified firewall chain exist
+     *
+     * @param chainId Chain id
+     * @param chain Chain configuration obtained from query
+     * @return If there is a return to true, otherwise it will be false
+     */
+    int32_t IsFirewallChainExist(int32_t chainId, NetFirewallChainInfo &chain, bool &exists);
+
+    /**
+     * Query the number of rules in the specified chain
+     *
+     * @param chainId Chain id
+     * @param rowCount Number of queries found
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t QueryChainRuleCount(int32_t chainId, int64_t &rowCount);
+
+    /**
+     * Query the apps which have really added rules into the specified chain
+     *
+     * @param chainId Chain id
+     * @param appIds Distinct owner appId list, the no owner(-1) rules are excluded
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t QueryChainUsageAppIds(int32_t chainId, std::vector<int32_t> &appIds);
+
+    /**
+     * Begin a database transaction for a batch of rule writes.
+     *
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t BeginTransaction();
+
+    /**
+     * Commit the current database transaction.
+     *
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t CommitTransaction();
+
+    /**
+     * Roll back the current database transaction.
+     *
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t RollBackTransaction();
+
+    /**
+     * Query the max ruleId of persisted rules, the source of the allocator restart watermark.
+     *
+     * @param maxRuleId MAX(ruleId) of the firewallRule table, 0 when the table is empty
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t QueryMaxRuleId(int32_t &maxRuleId);
+
+    /**
+     * Query the max ruleId of interception records, guarding the watermark against rollback
+     * into historical intercept record ranges after all rules are cleared.
+     *
+     * @param maxRecordId MAX(ruleId) of the interceptRecord table, 0 when the table is empty
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t QueryMaxInterceptRuleId(int32_t &maxRecordId);
+
+    /**
+     * Query the persisted allocation bound of rule ids (exclusive upper bound).
+     *
+     * @param bound Persisted bound, 0 when the meta row does not exist
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t QueryRuleIdBound(int32_t &bound);
+
+    /**
+     * Persist the allocation bound of rule ids (exclusive upper bound) as an independent
+     * small transaction; the bound must be durable before any id in the new block is issued.
+     *
+     * @param bound New bound to persist
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t SaveRuleIdBound(int32_t bound);
+
+    /**
      * Does the specified firewall rule exist
      *
      * @param oldRule Current existing rules
@@ -287,6 +455,8 @@ private:
     // Fill in firewall rule data
     int32_t FillValuesOfFirewallRule(NativeRdb::ValuesBucket &values, const NetFirewallRule &rule);
 
+    int32_t FillRuleTypeValues(NativeRdb::ValuesBucket &values, const NetFirewallRule &rule);
+
     // Check if data needs to be updated
     int32_t CheckIfNeedUpdateEx(const std::string &tableName, bool &isUpdate, int32_t ruleId, NetFirewallRule &oldRule);
 
@@ -314,12 +484,27 @@ private:
     int32_t GetResultRightRecordEx(const std::shared_ptr<OHOS::NativeRdb::ResultSet> &resultSet,
         std::vector<InterceptRecord> &rules);
 
+    int32_t GetResultRightRecordEx(const std::shared_ptr<OHOS::NativeRdb::ResultSet> &resultSet,
+        std::vector<NetFirewallChainInfo> &chains);
+
     int32_t AddFirewallRule(NativeRdb::ValuesBucket &values, const NetFirewallRule &rule);
 
     void GetRuleDataFromResultSet(const std::shared_ptr<OHOS::NativeRdb::ResultSet> &resultSet,
         const NetFirewallRuleInfo &table, NetFirewallRule &info);
     void GetRuleListParamFromResultSet(const std::shared_ptr<OHOS::NativeRdb::ResultSet> &resultSet,
         const NetFirewallRuleInfo &table, NetFirewallRule &info);
+    void GetInterceptRecordFromResultSet(const std::shared_ptr<OHOS::NativeRdb::ResultSet> &resultSet,
+        const NetInterceptRecordInfo &table, InterceptRecord &info);
+
+    int32_t FillValuesOfFirewallChain(NativeRdb::ValuesBucket &values, const NetFirewallChainConfig &chain,
+        int32_t creatorAppId, int64_t createTime);
+
+    int32_t GetResultSetTableInfo(const std::shared_ptr<OHOS::NativeRdb::ResultSet> &resultSet,
+        NetFirewallChainTableInfo &table);
+    int32_t GetChainDataFromResultSet(const std::shared_ptr<OHOS::NativeRdb::ResultSet> &resultSet,
+        const NetFirewallChainTableInfo &table, NetFirewallChainInfo &info);
+    int32_t QueryChainUsageAppIdsInner(int32_t chainId, std::vector<int32_t> &appIds);
+
     static bool DomainListToBlob(const std::vector<NetFirewallDomainParam> &vec, std::vector<uint8_t> &blob,
         uint32_t &fuzzyNum);
     static bool BlobToDomainList(const std::vector<uint8_t> &blob, std::vector<NetFirewallDomainParam> &vec);
@@ -331,9 +516,13 @@ private:
     void FirewallPortToDbPort(const std::vector<NetFirewallPortParam> &ports, std::vector<DataBasePort> &dbports);
     void DbPortToFirewallPort(const std::vector<DataBasePort> &dbports, std::vector<NetFirewallPortParam> &ports);
 
+    bool QueryWatermarkInt(const std::string &sql, int32_t &value);
 private:
     static std::shared_ptr<NetFirewallDbHelper> instance_;
-    std::mutex databaseMutex_;
+    std::recursive_mutex databaseMutex_;
+    // Keeps databaseMutex_ held from BeginTransaction() until Commit/RollBack so no other
+    // database path can join the active RdbStore transaction on this thread or another.
+    std::unique_lock<std::recursive_mutex> transactionLock_;
     std::shared_ptr<NetFirewallDataBase> firewallDatabase_;
 };
 } // namespace NetManagerStandard

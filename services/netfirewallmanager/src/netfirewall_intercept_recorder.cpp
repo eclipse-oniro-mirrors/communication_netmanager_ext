@@ -13,17 +13,26 @@
  * limitations under the License.
  */
 
+#include <cinttypes>
+
+#include "cJSON.h"
+#include "event_info.h"
 #include "net_manager_constants.h"
 #include "netmgr_ext_log_wrapper.h"
 #include "netfirewall_intercept_recorder.h"
 #include "netfirewall_db_helper.h"
+#include "netfirewall_rule_native_helper.h"
 #include "netsys_controller.h"
+#include "sg_collect_client.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
 constexpr int32_t RECORD_CACHE_SIZE = 100;
 constexpr int64_t RECORD_TASK_DELAY_TIME_MS = 3 * 60 * 1000;
 constexpr int64_t IPC_FLUSH_INTERVAL_MS = 1000;
+constexpr uint64_t STALE_EVENT_LOG_INTERVAL = 100;
+constexpr int64_t FIREWALL_AUDIT_EVENT_ID = 0x03000002;
+constexpr const char *FIREWALL_AUDIT_EVENT_VERSION = "1.0";
 
 std::shared_ptr<NetFirewallInterceptRecorder> NetFirewallInterceptRecorder::instance_ = nullptr;
 
@@ -48,7 +57,7 @@ NetFirewallInterceptRecorder::~NetFirewallInterceptRecorder()
 }
 
 int32_t NetFirewallInterceptRecorder::GetInterceptRecords(const int32_t userId, const sptr<RequestParam> &requestParam,
-    sptr<InterceptRecordPage> &info)
+    sptr<InterceptRecordPage> &info, int32_t ownerAppId)
 {
     if (requestParam == nullptr) {
         NETMGR_EXT_LOG_E("GetInterceptRecords requestParam is null");
@@ -60,7 +69,7 @@ int32_t NetFirewallInterceptRecorder::GetInterceptRecords(const int32_t userId, 
     }
     std::lock_guard<std::shared_mutex> locker(setRecordMutex_);
     info->pageSize = requestParam->pageSize;
-    int32_t ret = NetFirewallDbHelper::GetInstance().QueryInterceptRecord(userId, requestParam, info);
+    int32_t ret = NetFirewallDbHelper::GetInstance().QueryInterceptRecord(userId, requestParam, info, ownerAppId);
     if (ret < 0) {
         NETMGR_EXT_LOG_E("GetInterceptRecords error");
         return FIREWALL_ERR_INTERNAL;
@@ -108,6 +117,77 @@ void NetFirewallInterceptRecorder::SetCurrentUserId(int32_t userId)
     NETMGR_EXT_LOG_I("SetCurrentUserId userid = %{public}d", userId);
     std::lock_guard<std::shared_mutex> locker(setRecordMutex_);
     currentUserId_ = userId;
+}
+
+void NetFirewallInterceptRecorder::SetGlobalLogEnabled(bool enabled)
+{
+    globalLogEnabled_ = enabled;
+}
+
+void NetFirewallInterceptRecorder::SetChainLogEnabled(int32_t chainId, bool enabled)
+{
+    std::lock_guard<std::shared_mutex> locker(logSwitchMutex_);
+    chainLogEnabled_[chainId] = enabled;
+}
+
+void NetFirewallInterceptRecorder::RemoveChainLogEnabled(int32_t chainId)
+{
+    std::lock_guard<std::shared_mutex> locker(logSwitchMutex_);
+    chainLogEnabled_.erase(chainId);
+}
+
+uint64_t NetFirewallInterceptRecorder::GetStaleEventCount() const
+{
+    return staleEventCount_.load();
+}
+
+uint64_t NetFirewallInterceptRecorder::GetAcceptEventCount() const
+{
+    return acceptEventCount_.load();
+}
+
+bool NetFirewallInterceptRecorder::ResolveMatchedRule(sptr<InterceptRecord> &record)
+{
+    if (record->matchedBit < 0) {
+        // MATCHED_BIT_NONE: default policy/DNS/fallback, no rule ownership.
+        return true;
+    }
+    NetFirewallRuleBitRef ref;
+    uint32_t bit = static_cast<uint32_t>(record->matchedBit);
+    if (!NetFirewallRuleNativeHelper::GetInstance().GetRuleByBit(bit, ref)) {
+        uint64_t count = ++staleEventCount_;
+        if (count % STALE_EVENT_LOG_INTERVAL == 1) {
+            NETMGR_EXT_LOG_W("ResolveMatchedRule stale event bit=%{public}u count=%{public}" PRIu64,
+                bit, count);
+        }
+        return false;
+    }
+    record->ruleId = ref.ruleId;
+    record->chainId = ref.chainId;
+    record->ownerAppId = ref.ownerAppId;
+    if (record->action == FirewallRuleAction::RULE_ALLOW) {
+        acceptEventCount_++;
+    }
+    return true;
+}
+
+bool NetFirewallInterceptRecorder::ShouldLog(const sptr<InterceptRecord> &record)
+{
+    if (!globalLogEnabled_) {
+        return false;
+    }
+    if (record->matchedBit < 0) {
+        return true;
+    }
+    {
+        std::shared_lock<std::shared_mutex> locker(logSwitchMutex_);
+        auto it = chainLogEnabled_.find(record->chainId);
+        if (it != chainLogEnabled_.end() && !it->second) {
+            return false;
+        }
+    }
+    return NetFirewallRuleNativeHelper::GetInstance().IsRuleLogEnabledByBit(
+        static_cast<uint32_t>(record->matchedBit));
 }
 
 int32_t NetFirewallInterceptRecorder::GetRecordCacheSize()
@@ -180,7 +260,8 @@ bool NetFirewallInterceptRecorder::ShouldSkipNotify(sptr<InterceptRecord> &recor
     if (oldRecord_ != nullptr && (record->time - oldRecord_->time) < intervalMs) {
         if (record->localIp == oldRecord_->localIp && record->remoteIp == oldRecord_->remoteIp &&
             record->localPort == oldRecord_->localPort && record->remotePort == oldRecord_->remotePort &&
-            record->protocol == oldRecord_->protocol && record->appUid == oldRecord_->appUid) {
+            record->protocol == oldRecord_->protocol && record->appUid == oldRecord_->appUid &&
+            record->ruleId == oldRecord_->ruleId && record->action == oldRecord_->action) {
             return true;
         }
     }
@@ -196,10 +277,17 @@ int32_t NetFirewallInterceptRecorder::FirewallCallback::OnIntercept(sptr<Interce
     }
     // LCOV_EXCL_STOP
     NETMGR_EXT_LOG_I("FirewallCallback::OnIntercept: time=%{public}lu", record->time);
-    ReportInterceptWithoutSkip(record);
     if (!recorder_) {
         return FIREWALL_ERR_INTERNAL;
     }
+    if (!recorder_->ResolveMatchedRule(record)) {
+        return FIREWALL_SUCCESS;
+    }
+    if (!recorder_->ShouldLog(record)) {
+        return FIREWALL_SUCCESS;
+    }
+    ReportInterceptWithoutSkip(record);
+    ReportInterceptAudit(record);
     if (recorder_->ShouldSkipNotify(record)) {
         return FIREWALL_SUCCESS;
     }
@@ -282,5 +370,43 @@ void NetFirewallInterceptRecorder::FirewallCallback::ReportInterceptWithoutSkip(
     }
     return;
 }
+
+// LCOV_EXCL_START
+void NetFirewallInterceptRecorder::FirewallCallback::ReportInterceptAudit(const sptr<InterceptRecord> &record)
+{
+    if (!recorder_) {
+        NETMGR_EXT_LOG_E("ReportInterceptAudit recorder is nullptr");
+        return;
+    }
+    cJSON *root = cJSON_CreateObject();
+    if (root == nullptr) {
+        NETMGR_EXT_LOG_E("ReportInterceptAudit create fail");
+        return;
+    }
+    cJSON_AddNumberToObject(root, "appUid", record->appUid);
+    cJSON_AddStringToObject(root, "domain", record->domain.c_str());
+    cJSON_AddNumberToObject(root, "happenTime", static_cast<double>(record->time));
+    cJSON_AddNumberToObject(root, "ipproto", record->protocol);
+    cJSON_AddStringToObject(root, "sourceIp", record->localIp.c_str());
+    cJSON_AddNumberToObject(root, "sourcePort", record->localPort);
+    cJSON_AddStringToObject(root, "targetIp", record->remoteIp.c_str());
+    cJSON_AddNumberToObject(root, "targetPort", record->remotePort);
+    cJSON_AddNumberToObject(root, "ruleId", record->ruleId);
+    cJSON_AddStringToObject(root, "action", record->action == FirewallRuleAction::RULE_ALLOW ? "allow" : "deny");
+    char *contentStr = cJSON_PrintUnformatted(root);
+    if (contentStr == nullptr) {
+        NETMGR_EXT_LOG_E("ReportInterceptAudit print fail");
+        cJSON_Delete(root);
+        return;
+    }
+    std::string content(contentStr);
+    cJSON_free(contentStr);
+    cJSON_Delete(root);
+    auto eventInfo = std::make_shared<Security::SecurityGuard::EventInfo>(FIREWALL_AUDIT_EVENT_ID,
+        FIREWALL_AUDIT_EVENT_VERSION, content);
+    int32_t ret = Security::SecurityGuard::NativeDataCollectKit::ReportSecurityInfoAsync(eventInfo);
+    NETMGR_EXT_LOG_I("ReportInterceptAudit %{public}s, ret %{public}d", content.c_str(), ret);
+}
+// LCOV_EXCL_STOP
 } // namespace NetManagerStandard
 } // namespace OHOS

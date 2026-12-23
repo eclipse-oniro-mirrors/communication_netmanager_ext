@@ -16,8 +16,10 @@
 #ifndef NET_FIREWALL_INTERCEPT_RECORDER_H
 #define NET_FIREWALL_INTERCEPT_RECORDER_H
 
-#include <string>
+#include <atomic>
+#include <map>
 #include <shared_mutex>
+#include <string>
 
 #include "ffrt.h"
 #include "i_net_intercept_record_callback.h"
@@ -47,6 +49,7 @@ public:
     private:
         void ReportInterceptWithoutSkip(sptr<InterceptRecord> &record);
         void FlushRecordCacheWithoutSkip();
+        void ReportInterceptAudit(const sptr<InterceptRecord> &record);
         std::shared_ptr<NetFirewallInterceptRecorder> recorder_ = nullptr;
         ffrt::mutex taskHandleMutex_;
         ffrt::task_handle recordWithoutSkipTaskHandle_;
@@ -75,7 +78,37 @@ public:
      * @return Returns 0 success. Otherwise fail
      */
     int32_t GetInterceptRecords(const int32_t userId, const sptr<RequestParam> &requestParam,
-        sptr<InterceptRecordPage> &info);
+        sptr<InterceptRecordPage> &info, int32_t ownerAppId = FIREWALL_OWNER_QUERY_ALL);
+
+    /**
+     * Set the global log switch. Default-policy events are also gated by this switch.
+     *
+     * @param enabled Global log switch
+     */
+    void SetGlobalLogEnabled(bool enabled);
+
+    /**
+     * Set the log switch of a chain. Missing entries default to enabled.
+     *
+     * @param chainId Chain ID
+     * @param enabled Chain log switch
+     */
+    void SetChainLogEnabled(int32_t chainId, bool enabled);
+    void RemoveChainLogEnabled(int32_t chainId);
+
+    /**
+     * Get the number of stale events dropped by reverse lookup.
+     *
+     * @return Stale event count
+     */
+    uint64_t GetStaleEventCount() const;
+
+    /**
+     * Get the number of ACCEPT events observed.
+     *
+     * @return ACCEPT event count
+     */
+    uint64_t GetAcceptEventCount() const;
 
     /**
      * sync interception records and insert to db
@@ -144,12 +177,20 @@ public:
     bool ShouldSkipNotify(sptr<InterceptRecord> &record);
 
 private:
+    bool ResolveMatchedRule(sptr<InterceptRecord> &record);
+    bool ShouldLog(const sptr<InterceptRecord> &record);
+
     std::shared_mutex setRecordMutex_;
     std::mutex setRecordWithoutSkipMutex_;
     ffrt::shared_mutex callbackMutex_;
     ffrt::mutex interceptRecordCallbackMutex_;
     ffrt::mutex oldRecordMutex_;
     std::atomic<int32_t> currentUserId_ = 0;
+    std::atomic<bool> globalLogEnabled_ = true;
+    std::shared_mutex logSwitchMutex_;
+    std::map<int32_t, bool> chainLogEnabled_;
+    std::atomic<uint64_t> staleEventCount_ = 0;
+    std::atomic<uint64_t> acceptEventCount_ = 0;
     std::vector<sptr<InterceptRecord>> recordCache_;
     std::vector<sptr<InterceptRecord>> recordCacheWithoutSkip_;
     std::vector<sptr<INetInterceptRecordCallback>> interceptRecordCallbacks_;

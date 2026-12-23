@@ -16,19 +16,28 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 
-#include "netfirewall_rule_native_helper.h"
+#include <algorithm>
+#include <climits>
+#include <cstdint>
+
 #include "net_manager_constants.h"
 #include "netfirewall_db_helper.h"
-#include "netmgr_ext_log_wrapper.h"
-#include "netfirewall_rule_manager.h"
-#include "netfirewall_policy_manager.h"
 #include "netfirewall_default_rule_parser.h"
+#include "netfirewall_intercept_recorder.h"
+#include "netfirewall_policy_manager.h"
+#include "netfirewall_rule_manager.h"
+#include "netfirewall_rule_native_helper.h"
 #include "netmanager_hitrace.h"
+#include "netmgr_ext_log_wrapper.h"
 #include "os_account_manager.h"
-
 
 namespace OHOS {
 namespace NetManagerStandard {
+namespace {
+constexpr int32_t DEFAULT_CHAIN_PRIORITY = INT32_MAX;
+constexpr int32_t RULE_ID_BLOCK = 64;
+} // namespace
+
 NetFirewallRuleManager &NetFirewallRuleManager::GetInstance()
 {
     static NetFirewallRuleManager instance;
@@ -61,19 +70,59 @@ int32_t NetFirewallRuleManager::AddNetFirewallRule(const sptr<NetFirewallRule> &
     if (ret != FIREWALL_OK) {
         NETMGR_EXT_LOG_E("addNetFirewallRule error code=%{public}d", ret);
     } else {
-        ruleId = NetFirewallDbHelper::GetInstance().AddFirewallRuleRecord(*rule);
-        NETMGR_EXT_LOG_I("AddNetFirewallRule:: dbRuleId: %{public}d.", ruleId);
-        if (ruleId < 0) {
+        int32_t newRuleId = AllocateRuleId();
+        if (newRuleId < 0) {
+            NETMGR_EXT_LOG_E("AddNetFirewallRule allocate ruleId failed");
             ret = FIREWALL_ERR_INTERNAL;
         } else {
-            allUserRule_++;
-            UpdateUserRuleSize(rule->userId, true);
+            rule->ruleId = newRuleId;
+            ruleId = NetFirewallDbHelper::GetInstance().AddFirewallRuleRecord(*rule);
+            NETMGR_EXT_LOG_I("AddNetFirewallRule:: dbRuleId: %{public}d.", ruleId);
+            if (ruleId < 0) {
+                ret = FIREWALL_ERR_INTERNAL;
+            } else {
+                allUserRule_++;
+                UpdateUserRuleSize(rule->userId, true);
+            }
         }
     }
     if (ret == FIREWALL_OK && isNotify && rule->isEnabled) {
         ret = DistributeRulesToNative(rule->ruleType);
     }
     return ret;
+}
+
+int32_t NetFirewallRuleManager::AllocateRuleId()
+{
+    if (nextRuleId_ == 0) {
+        int32_t maxRuleId = 0;
+        int32_t maxRecordId = 0;
+        int32_t metaBound = 0;
+        if (NetFirewallDbHelper::GetInstance().QueryMaxRuleId(maxRuleId) != FIREWALL_SUCCESS ||
+            NetFirewallDbHelper::GetInstance().QueryMaxInterceptRuleId(maxRecordId) != FIREWALL_SUCCESS) {
+            NETMGR_EXT_LOG_E("AllocateRuleId init: query table watermark failed");
+            return -1;
+        }
+        if (NetFirewallDbHelper::GetInstance().QueryRuleIdBound(metaBound) != FIREWALL_SUCCESS) {
+            NETMGR_EXT_LOG_E("AllocateRuleId init: query meta bound failed");
+            return -1;
+        }
+        nextRuleId_ = std::max({metaBound, maxRuleId + 1, maxRecordId + 1, 1});
+        ruleIdBound_ = metaBound;
+    }
+    if (nextRuleId_ >= ruleIdBound_) {
+        if (nextRuleId_ > INT32_MAX - RULE_ID_BLOCK) {
+            NETMGR_EXT_LOG_E("AllocateRuleId rule id space exhausted");
+            return -1;
+        }
+        int32_t newBound = nextRuleId_ + RULE_ID_BLOCK;
+        if (NetFirewallDbHelper::GetInstance().SaveRuleIdBound(newBound) != FIREWALL_SUCCESS) {
+            NETMGR_EXT_LOG_E("AllocateRuleId save bound failed, reject allocation");
+            return -1;
+        }
+        ruleIdBound_ = newBound;
+    }
+    return nextRuleId_++;
 }
 
 int32_t NetFirewallRuleManager::AddDefaultNetFirewallRule(int32_t userId)
@@ -102,7 +151,48 @@ int32_t NetFirewallRuleManager::AddDefaultNetFirewallRule(int32_t userId)
     return DistributeRulesToNative();
 }
 
-int32_t NetFirewallRuleManager::UpdateNetFirewallRule(const sptr<NetFirewallRule> &rule)
+int32_t NetFirewallRuleManager::CheckUpdateRulePermission(const sptr<NetFirewallRule> &rule,
+    int32_t callerAppId, bool isSystemOrMdm, NetFirewallRule &oldRule)
+{
+    if (callerAppId >= 0) {
+        int32_t ret = CheckRuleChainPermission(rule, callerAppId);
+        if (ret != FIREWALL_SUCCESS) {
+            return ret;
+        }
+        ret = CheckUserExist(rule->userId);
+        if (ret != FIREWALL_SUCCESS) {
+            return ret;
+        }
+        ret = CheckRuleExist(rule->ruleId, oldRule);
+        if (ret != FIREWALL_SUCCESS) {
+            return ret;
+        }
+        if (oldRule.userId != rule->userId) {
+            return FIREWALL_ERR_NO_RULE;
+        }
+        ret = CheckRuleOperationPermission(oldRule, callerAppId, isSystemOrMdm);
+        if (ret != FIREWALL_SUCCESS) {
+            return ret;
+        }
+    }
+    int32_t ret = CheckRuleConstraint(rule);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    if (callerAppId < 0) {
+        ret = CheckRuleExist(rule->ruleId, oldRule);
+        if (ret != FIREWALL_SUCCESS) {
+            return ret;
+        }
+        if (oldRule.userId != rule->userId) {
+            return FIREWALL_ERR_NO_RULE;
+        }
+    }
+    return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallRuleManager::UpdateNetFirewallRule(const sptr<NetFirewallRule> &rule,
+    int32_t callerAppId, bool isSystemOrMdm)
 {
     if (rule == nullptr) {
         NETMGR_EXT_LOG_E("UpdateNetFirewallRule rule is null");
@@ -111,13 +201,12 @@ int32_t NetFirewallRuleManager::UpdateNetFirewallRule(const sptr<NetFirewallRule
     NETMGR_EXT_LOG_I("UpdateNetFirewallRule");
     std::lock_guard<std::shared_mutex> locker(setFirewallRuleMutex_);
     NetFirewallRule oldRule;
-    int32_t ret = CheckRuleConstraint(rule);
-    if (ret == FIREWALL_SUCCESS) {
-        ret = CheckRuleExist(rule->ruleId, oldRule);
-        if (ret == FIREWALL_SUCCESS) {
-            ret = NetFirewallDbHelper::GetInstance().UpdateFirewallRuleRecord(*rule);
-        }
+    int32_t ret = CheckUpdateRulePermission(rule, callerAppId, isSystemOrMdm, oldRule);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
     }
+    rule->ownerAppId = oldRule.ownerAppId;
+    ret = NetFirewallDbHelper::GetInstance().UpdateFirewallRuleRecord(*rule);
     if (ret != FIREWALL_SUCCESS) {
         return ret;
     }
@@ -133,7 +222,8 @@ int32_t NetFirewallRuleManager::UpdateNetFirewallRule(const sptr<NetFirewallRule
     return ret;
 }
 
-int32_t NetFirewallRuleManager::DeleteNetFirewallRule(const int32_t userId, const int32_t ruleId)
+int32_t NetFirewallRuleManager::DeleteNetFirewallRule(const int32_t userId, const int32_t ruleId,
+    int32_t callerAppId, bool isSystemOrMdm)
 {
     NETMGR_EXT_LOG_I("DeleteNetFirewallRule");
     std::lock_guard<std::shared_mutex> locker(setFirewallRuleMutex_);
@@ -146,6 +236,15 @@ int32_t NetFirewallRuleManager::DeleteNetFirewallRule(const int32_t userId, cons
     ret = CheckRuleExist(ruleId, oldRule);
     if (ret != FIREWALL_SUCCESS) {
         return ret;
+    }
+    if (oldRule.userId != userId) {
+        return FIREWALL_ERR_NO_RULE;
+    }
+    if (callerAppId >= 0) {
+        ret = CheckRuleOperationPermission(oldRule, callerAppId, isSystemOrMdm);
+        if (ret != FIREWALL_SUCCESS) {
+            return ret;
+        }
     }
     ret = NetFirewallDbHelper::GetInstance().DeleteFirewallRuleRecord(userId, ruleId);
     if (ret != FIREWALL_SUCCESS) {
@@ -259,6 +358,61 @@ int32_t NetFirewallRuleManager::GetNetFirewallRules(const int32_t userId, const 
     return FIREWALL_SUCCESS;
 }
 
+static int32_t CheckFirewallChainExist(int32_t chainId, NetFirewallChainInfo &chain)
+{
+    bool exists = false;
+    int32_t ret = NetFirewallDbHelper::GetInstance().IsFirewallChainExist(chainId, chain, exists);
+    if (ret < FIREWALL_OK) {
+        return FIREWALL_ERR_INTERNAL;
+    }
+    return exists ? FIREWALL_SUCCESS : FIREWALL_ERR_CHAIN_NOT_EXIST;
+}
+
+int32_t NetFirewallRuleManager::GetNetFirewallChainRules(int32_t chainId, const sptr<RequestParam> &requestParam,
+    sptr<FirewallRulePage> &info, int32_t ownerAppId, int32_t callerAppId, bool isSystemOrMdm)
+{
+    if (requestParam == nullptr) {
+        NETMGR_EXT_LOG_E("GetNetFirewallChainRules requestParam is null");
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    if (info == nullptr) {
+        NETMGR_EXT_LOG_E("GetNetFirewallChainRules info is null");
+        return FIREWALL_ERR_INTERNAL;
+    }
+    if (chainId < 0) {
+        NETMGR_EXT_LOG_E("GetNetFirewallChainRules chainId invalid: %{public}d", chainId);
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    if (ownerAppId < 0 && ownerAppId != FIREWALL_OWNER_QUERY_ALL) {
+        NETMGR_EXT_LOG_E("GetNetFirewallChainRules ownerAppId invalid: %{public}d", ownerAppId);
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    NETMGR_EXT_LOG_I("GetNetFirewallChainRules chainId=%{public}d", chainId);
+    std::shared_lock<std::shared_mutex> locker(setFirewallRuleMutex_);
+    bool canQueryAllRules = isSystemOrMdm;
+    if (chainId > 0) {
+        NetFirewallChainInfo chain;
+        int32_t chainRet = CheckFirewallChainExist(chainId, chain);
+        if (chainRet != FIREWALL_SUCCESS) {
+            NETMGR_EXT_LOG_E("GetNetFirewallChainRules chain check failed: %{public}d", chainRet);
+            return chainRet;
+        }
+        canQueryAllRules = canQueryAllRules || chain.ownerAppId == callerAppId;
+    }
+    if (!canQueryAllRules) {
+        ownerAppId = callerAppId;
+    }
+    info->page = requestParam->page;
+    info->pageSize = requestParam->pageSize;
+    int32_t ret =
+        NetFirewallDbHelper::GetInstance().QueryFirewallRuleByChainId(chainId, requestParam, info, ownerAppId);
+    if (ret < FIREWALL_OK) {
+        NETMGR_EXT_LOG_E("QueryFirewallRuleByChainId error: %{public}d", ret);
+        return FIREWALL_ERR_INTERNAL;
+    }
+    return FIREWALL_SUCCESS;
+}
+
 int32_t NetFirewallRuleManager::GetNetFirewallRule(const int32_t userId, const int32_t ruleId,
     sptr<NetFirewallRule> &rule)
 {
@@ -300,10 +454,610 @@ int32_t NetFirewallRuleManager::GetNetFirewallRule(const int32_t userId, const i
         rule->localPorts.assign(outRule.localPorts.begin(), outRule.localPorts.end());
         rule->remotePorts.assign(outRule.remotePorts.begin(), outRule.remotePorts.end());
         rule->interface = outRule.interface;
+        rule->chainId = outRule.chainId;
+        rule->priority = outRule.priority;
+        rule->isLogEnabled = outRule.isLogEnabled;
+        rule->ownerAppId = outRule.ownerAppId;
     } else {
         NETMGR_EXT_LOG_E("QueryFirewallRuleRecord size is 0");
         return FIREWALL_ERR_NO_RULE;
     }
+    return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallRuleManager::CheckChainConstraint(const NetFirewallChainConfig &chain)
+{
+    if (chain.name.empty() || chain.name.size() > FIREWALL_CHAIN_CHAIN_NAME_MAX_LEN) {
+        NETMGR_EXT_LOG_E("CheckChainConstraint invalid chain name");
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    if (chain.priority < 0 || chain.priority > FIREWALL_CHAIN_CHAIN_PRIORITY_MAX) {
+        NETMGR_EXT_LOG_E("CheckChainConstraint invalid priority: %{public}d", chain.priority);
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    if ((chain.defaultActionIn != FirewallRuleAction::RULE_ALLOW &&
+         chain.defaultActionIn != FirewallRuleAction::RULE_DENY) ||
+        (chain.defaultActionOut != FirewallRuleAction::RULE_ALLOW &&
+         chain.defaultActionOut != FirewallRuleAction::RULE_DENY)) {
+        NETMGR_EXT_LOG_E("CheckChainConstraint invalid default action");
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    if (chain.ownerAppId < 0 && chain.ownerAppId != FIREWALL_OWNER_APP_ID_NONE) {
+        NETMGR_EXT_LOG_E("CheckChainConstraint invalid ownerAppId: %{public}d", chain.ownerAppId);
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    if (chain.authorizedAppIds.size() > static_cast<size_t>(FIREWALL_CHAIN_APP_ID_LIST_MAX)) {
+        NETMGR_EXT_LOG_E("CheckChainConstraint authorizedAppIds too large: %{public}zu", chain.authorizedAppIds.size());
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    for (int32_t appId : chain.authorizedAppIds) {
+        if (appId < 0) {
+            NETMGR_EXT_LOG_E("CheckChainConstraint invalid authorized appId: %{public}d", appId);
+            return FIREWALL_ERR_INVALID_PARAMETER;
+        }
+    }
+    return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallRuleManager::GetChainsInternal(std::vector<sptr<NetFirewallChainInfo>> &chains)
+{
+    chains.clear();
+    std::vector<NetFirewallChainInfo> dbChains;
+    int32_t ret = NetFirewallDbHelper::GetInstance().QueryAllFirewallChainInfo(dbChains);
+    if (ret < FIREWALL_OK) {
+        NETMGR_EXT_LOG_E("GetChainsInternal query chains failed: %{public}d", ret);
+        return FIREWALL_ERR_INTERNAL;
+    }
+    for (const auto &dbChain : dbChains) {
+        sptr<NetFirewallChainInfo> info = sptr<NetFirewallChainInfo>::MakeSptr(dbChain);
+        if (info == nullptr) {
+            return FIREWALL_ERR_INTERNAL;
+        }
+        chains.emplace_back(std::move(info));
+    }
+
+    sptr<NetFirewallChainInfo> defaultChain = sptr<NetFirewallChainInfo>::MakeSptr();
+    if (defaultChain == nullptr) {
+        return FIREWALL_ERR_INTERNAL;
+    }
+    defaultChain->chainId = 0;
+    defaultChain->name = "default";
+    defaultChain->priority = DEFAULT_CHAIN_PRIORITY;
+    defaultChain->defaultActionIn = FirewallRuleAction::RULE_DENY;
+    defaultChain->defaultActionOut = FirewallRuleAction::RULE_DENY;
+    defaultChain->ownerAppId = FIREWALL_OWNER_APP_ID_NONE;
+    defaultChain->creatorAppId = FIREWALL_OWNER_APP_ID_NONE;
+    int64_t ruleCount = 0;
+    ret = NetFirewallDbHelper::GetInstance().QueryChainRuleCount(0, ruleCount);
+    if (ret != FIREWALL_OK) {
+        return FIREWALL_ERR_INTERNAL;
+    }
+    defaultChain->ruleCount = static_cast<int32_t>(ruleCount);
+    ret = NetFirewallDbHelper::GetInstance().QueryChainUsageAppIds(0, defaultChain->usageAppIds);
+    if (ret != FIREWALL_OK) {
+        return FIREWALL_ERR_INTERNAL;
+    }
+    chains.emplace_back(std::move(defaultChain));
+    return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallRuleManager::GetNetFirewallChains(std::vector<sptr<NetFirewallChainInfo>> &chains)
+{
+    std::shared_lock<std::shared_mutex> locker(setFirewallRuleMutex_);
+    int32_t ret = GetChainsInternal(chains);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    for (auto &chain : chains) {
+        if (chain != nullptr && chain->chainId == 0) {
+            chain->priority = FIREWALL_CHAIN_CHAIN_PRIORITY_MAX;
+        }
+    }
+    return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallRuleManager::DistributeChainConfigsToNative()
+{
+    std::vector<sptr<NetFirewallChainInfo>> chains;
+    int32_t ret = GetChainsInternal(chains);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    std::vector<NetFirewallChainConfig> configs;
+    configs.reserve(chains.size());
+    for (const auto &chain : chains) {
+        if (chain != nullptr) {
+            configs.emplace_back(*chain);
+        }
+    }
+    SortNetFirewallChainConfigsByBitContract(configs);
+    return NetFirewallRuleNativeHelper::GetInstance().SetFirewallChainConfigs(configs);
+}
+
+int32_t NetFirewallRuleManager::GetNextChainId(const std::vector<sptr<NetFirewallChainInfo>> &chains)
+{
+    int32_t nextChainId = 1;
+    for (const auto &item : chains) {
+        if (item != nullptr && item->chainId >= nextChainId) {
+            nextChainId = item->chainId + 1;
+        }
+    }
+    return nextChainId;
+}
+
+int32_t NetFirewallRuleManager::CreateNetFirewallChain(const sptr<NetFirewallChainConfig> &chain, int32_t creatorAppId,
+    int32_t &chainId)
+{
+    chainId = 0;
+    if (chain == nullptr) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    std::lock_guard<std::shared_mutex> locker(setFirewallRuleMutex_);
+    int32_t ret = CheckChainConstraint(*chain);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    std::vector<sptr<NetFirewallChainInfo>> chains;
+    ret = GetChainsInternal(chains);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    if (static_cast<int32_t>(chains.size()) + 1 > FIREWALL_CHAIN_MAX) {
+        NETMGR_EXT_LOG_E("CreateNetFirewallChain exceeds max chain count");
+        return FIREWALL_ERR_EXCEED_MAX_CHAIN;
+    }
+    int32_t nextChainId = GetNextChainId(chains);
+    NetFirewallChainConfig config = *chain;
+    config.chainId = nextChainId;
+    if (config.ownerAppId == FIREWALL_OWNER_APP_ID_NONE) {
+        config.ownerAppId = creatorAppId;
+    }
+    ret = NetFirewallDbHelper::GetInstance().AddFirewallChainRecord(config, creatorAppId);
+    if (ret != FIREWALL_OK) {
+        return FIREWALL_ERR_INTERNAL;
+    }
+    ret = DistributeRulesToNative(NetFirewallRuleType::RULE_ALL);
+    if (ret == FIREWALL_SUCCESS) {
+        chainId = nextChainId;
+        return FIREWALL_SUCCESS;
+    }
+    int32_t rollbackRet = NetFirewallDbHelper::GetInstance().DeleteFirewallChainRecord(nextChainId);
+    if (rollbackRet != FIREWALL_OK) {
+        NETMGR_EXT_LOG_E("CreateNetFirewallChain DB rollback failed: %{public}d", rollbackRet);
+        return FIREWALL_ERR_INTERNAL;
+    }
+    rollbackRet = DistributeRulesToNative(NetFirewallRuleType::RULE_ALL);
+    if (rollbackRet != FIREWALL_SUCCESS) {
+        NETMGR_EXT_LOG_E("CreateNetFirewallChain native rollback failed: %{public}d", rollbackRet);
+        return FIREWALL_ERR_INTERNAL;
+    }
+    return ret;
+}
+
+int32_t NetFirewallRuleManager::DeleteNetFirewallChain(int32_t chainId)
+{
+    if (chainId <= 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    std::lock_guard<std::shared_mutex> locker(setFirewallRuleMutex_);
+    NetFirewallChainInfo chain;
+    int32_t ret = CheckFirewallChainExist(chainId, chain);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    int64_t ruleCount = 0;
+    ret = NetFirewallDbHelper::GetInstance().QueryChainRuleCount(chainId, ruleCount);
+    if (ret < FIREWALL_OK) {
+        return FIREWALL_ERR_INTERNAL;
+    }
+    if (ruleCount > 0) {
+        return FIREWALL_ERR_CHAIN_NOT_EMPTY;
+    }
+    // Reject deletion while any transaction is in flight, including an empty staging entry.
+    auto stagingIt = chainStagingRules_.lower_bound(std::make_pair(chainId, INT32_MIN));
+    if (stagingIt != chainStagingRules_.end() && stagingIt->first.first == chainId) {
+        NETMGR_EXT_LOG_W("DeleteNetFirewallChain rejected with active transaction, chainId=%{public}d", chainId);
+        return FIREWALL_ERR_CHAIN_NOT_EMPTY;
+    }
+    ret = NetFirewallDbHelper::GetInstance().DeleteFirewallChainRecord(chainId);
+    if (ret != FIREWALL_OK) {
+        return FIREWALL_ERR_INTERNAL;
+    }
+    ret = DistributeRulesToNative(NetFirewallRuleType::RULE_ALL);
+    if (ret == FIREWALL_SUCCESS) {
+        NetFirewallInterceptRecorder::GetInstance()->RemoveChainLogEnabled(chainId);
+        return FIREWALL_SUCCESS;
+    }
+    int32_t rollbackRet = NetFirewallDbHelper::GetInstance().RestoreFirewallChainRecord(chain);
+    if (rollbackRet != FIREWALL_OK) {
+        NETMGR_EXT_LOG_E("DeleteNetFirewallChain DB rollback failed: %{public}d", rollbackRet);
+        return FIREWALL_ERR_INTERNAL;
+    }
+    rollbackRet = DistributeRulesToNative(NetFirewallRuleType::RULE_ALL);
+    if (rollbackRet != FIREWALL_SUCCESS) {
+        NETMGR_EXT_LOG_E("DeleteNetFirewallChain native rollback failed: %{public}d", rollbackRet);
+        return FIREWALL_ERR_INTERNAL;
+    }
+    return ret;
+}
+
+static bool IsValidChainUpdateParam(const NetFirewallChainUpdateConfig &update)
+{
+    if (update.name.has_value() && update.name->empty()) {
+        return false;
+    }
+    if (update.ownerAppId.has_value() && update.ownerAppId.value() < 0) {
+        return false;
+    }
+    return !update.authorizedAppIds.has_value() ||
+        (update.authorizedAppIds->size() <= static_cast<size_t>(FIREWALL_CHAIN_APP_ID_LIST_MAX) &&
+            std::none_of(update.authorizedAppIds->begin(), update.authorizedAppIds->end(),
+                [](int32_t appId) { return appId < 0; }));
+}
+
+static void MergeChainUpdateConfig(NetFirewallChainConfig &merged, const NetFirewallChainUpdateConfig &update)
+{
+    if (update.name.has_value()) {
+        merged.name = update.name.value();
+    }
+    if (update.priority.has_value()) {
+        merged.priority = update.priority.value();
+    }
+    if (update.defaultActionIn.has_value()) {
+        merged.defaultActionIn = update.defaultActionIn.value();
+    }
+    if (update.defaultActionOut.has_value()) {
+        merged.defaultActionOut = update.defaultActionOut.value();
+    }
+    if (update.ownerAppId.has_value()) {
+        merged.ownerAppId = update.ownerAppId.value();
+    }
+    if (update.authorizedAppIds.has_value()) {
+        merged.authorizedAppIds = update.authorizedAppIds.value();
+    }
+}
+
+int32_t NetFirewallRuleManager::UpdateNetFirewallChain(int32_t chainId,
+    const sptr<NetFirewallChainUpdateConfig> &chain)
+{
+    if (chain == nullptr || chainId <= 0 || !IsValidChainUpdateParam(*chain)) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    std::lock_guard<std::shared_mutex> locker(setFirewallRuleMutex_);
+    NetFirewallChainInfo oldChain;
+    int32_t ret = CheckFirewallChainExist(chainId, oldChain);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    NetFirewallChainConfig merged = oldChain;
+    merged.chainId = chainId;
+    MergeChainUpdateConfig(merged, *chain);
+    ret = CheckChainConstraint(merged);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    bool ownershipChanged = merged.ownerAppId != oldChain.ownerAppId ||
+        merged.authorizedAppIds != oldChain.authorizedAppIds;
+    auto stagingIt = chainStagingRules_.lower_bound(std::make_pair(chainId, INT32_MIN));
+    if (ownershipChanged && stagingIt != chainStagingRules_.end() && stagingIt->first.first == chainId) {
+        NETMGR_EXT_LOG_W("UpdateNetFirewallChain rejected transfer with active transaction, chainId=%{public}d",
+            chainId);
+        return FIREWALL_ERR_OPERATION_FAILED;
+    }
+    ret = NetFirewallDbHelper::GetInstance().UpdateFirewallChainRecord(merged);
+    if (ret != FIREWALL_OK) {
+        return FIREWALL_ERR_INTERNAL;
+    }
+    ret = DistributeRulesToNative(NetFirewallRuleType::RULE_ALL);
+    if (ret != FIREWALL_SUCCESS) {
+        if (NetFirewallDbHelper::GetInstance().UpdateFirewallChainRecord(oldChain) != FIREWALL_OK) {
+            NETMGR_EXT_LOG_E("UpdateNetFirewallChain DB rollback failed.");
+            return FIREWALL_ERR_INTERNAL;
+        }
+        if (DistributeRulesToNative(NetFirewallRuleType::RULE_ALL) != FIREWALL_SUCCESS) {
+            NETMGR_EXT_LOG_E("UpdateNetFirewallChain native rollback failed.");
+            return FIREWALL_ERR_INTERNAL;
+        }
+    }
+    return ret;
+}
+
+int32_t NetFirewallRuleManager::CheckRuleChainPermission(const sptr<NetFirewallRule> &rule, int32_t callerAppId)
+{
+    if (rule == nullptr) {
+        return FIREWALL_ERR_PARAMETER_ERROR;
+    }
+    if (rule->chainId <= 0) {
+        return FIREWALL_SUCCESS;
+    }
+    NetFirewallChainInfo chain;
+    int32_t chainRet = CheckFirewallChainExist(rule->chainId, chain);
+    if (chainRet != FIREWALL_SUCCESS) {
+        return chainRet;
+    }
+    if (chain.ownerAppId == callerAppId || std::find(chain.authorizedAppIds.begin(), chain.authorizedAppIds.end(),
+                                                     callerAppId) != chain.authorizedAppIds.end()) {
+        return FIREWALL_SUCCESS;
+    }
+    NETMGR_EXT_LOG_E("CheckRuleChainPermission denied chainId=%{public}d caller=%{public}d", rule->chainId,
+                     callerAppId);
+    return FIREWALL_ERR_CHAIN_NOT_AUTHORIZED;
+}
+
+int32_t NetFirewallRuleManager::CheckRuleOperationPermission(const NetFirewallRule &rule, int32_t callerAppId,
+    bool isSystemOrMdm)
+{
+    if (isSystemOrMdm || callerAppId < 0) {
+        return FIREWALL_SUCCESS;
+    }
+    if (rule.chainId > 0) {
+        NetFirewallChainInfo chain;
+        int32_t chainRet = CheckFirewallChainExist(rule.chainId, chain);
+        if (chainRet != FIREWALL_SUCCESS && chainRet != FIREWALL_ERR_CHAIN_NOT_EXIST) {
+            return chainRet;
+        }
+        if ((chainRet == FIREWALL_SUCCESS && chain.ownerAppId == callerAppId) || rule.ownerAppId == callerAppId) {
+            return FIREWALL_SUCCESS;
+        }
+    } else if (rule.ownerAppId == callerAppId) {
+        return FIREWALL_SUCCESS;
+    }
+    NETMGR_EXT_LOG_E("CheckRuleOperationPermission denied chainId=%{public}d owner=%{public}d caller=%{public}d",
+        rule.chainId, rule.ownerAppId, callerAppId);
+    return FIREWALL_ERR_PERMISSION_DENIED;
+}
+
+int64_t NetFirewallRuleManager::GetStagingRuleCount() const
+{
+    int64_t count = 0;
+    for (const auto &item : chainStagingRules_) {
+        count += static_cast<int64_t>(item.second.size());
+    }
+    return count;
+}
+
+int32_t NetFirewallRuleManager::BeginChainTransaction(int32_t chainId, int32_t callerAppId)
+{
+    if (chainId < 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    std::lock_guard<std::shared_mutex> locker(setFirewallRuleMutex_);
+    sptr<NetFirewallRule> probe = sptr<NetFirewallRule>::MakeSptr();
+    if (probe == nullptr) {
+        return FIREWALL_ERR_INTERNAL;
+    }
+    probe->chainId = chainId;
+    int32_t ret = CheckRuleChainPermission(probe, callerAppId);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    if (chainId > 0) {
+        auto stagingIt = chainStagingRules_.lower_bound(std::make_pair(chainId, INT32_MIN));
+        if (stagingIt != chainStagingRules_.end() && stagingIt->first.first == chainId) {
+            return FIREWALL_ERR_NO_CHAIN_TRANSACTION;
+        }
+    } else {
+        auto key = std::make_pair(chainId, callerAppId);
+        if (chainStagingRules_.find(key) != chainStagingRules_.end()) {
+            return FIREWALL_ERR_NO_CHAIN_TRANSACTION;
+        }
+    }
+    chainStagingRules_.emplace(std::make_pair(chainId, callerAppId), std::vector<sptr<NetFirewallRule>>());
+    return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallRuleManager::AddChainRule(int32_t chainId, const sptr<NetFirewallRule> &rule, int32_t callerAppId,
+                                             int32_t &ruleId)
+{
+    if (rule == nullptr || chainId < 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    std::lock_guard<std::shared_mutex> locker(setFirewallRuleMutex_);
+    rule->chainId = chainId;
+    int32_t ret = CheckRuleChainPermission(rule, callerAppId);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    auto staging = chainStagingRules_.find(std::make_pair(chainId, callerAppId));
+    if (staging == chainStagingRules_.end()) {
+        return FIREWALL_ERR_NO_CHAIN_TRANSACTION;
+    }
+    // Bit 0 is reserved as the native bitmap's unknown-rule sentinel
+    if (allUserRule_ + GetStagingRuleCount() + 1 > FIREWALL_RULE_BIT_MAX - 1) {
+        return FIREWALL_ERR_EXCEED_MAX_BIT;
+    }
+    ret = CheckRuleConstraint(rule);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    // Validation-first, allocation-last: a failed check never consumes the id space.
+    int32_t newRuleId = AllocateRuleId();
+    if (newRuleId < 0) {
+        NETMGR_EXT_LOG_E("AddChainRule allocate ruleId failed, chainId=%{public}d", chainId);
+        return FIREWALL_ERR_INTERNAL;
+    }
+    rule->ruleId = newRuleId;
+    staging->second.emplace_back(rule);
+    ruleId = newRuleId;
+    NETMGR_EXT_LOG_I("AddChainRule staged ruleId=%{public}d chainId=%{public}d owner=%{public}d", newRuleId, chainId,
+        rule->ownerAppId);
+    return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallRuleManager::InsertStagedRules(const std::vector<sptr<NetFirewallRule>> &stagedRules,
+    std::vector<sptr<NetFirewallRule>> &insertedRules)
+{
+    for (const auto &rule : stagedRules) {
+        if (rule == nullptr) {
+            return FIREWALL_ERR_INTERNAL;
+        }
+        // Keep the same usable bit capacity as AddChainRule and BitmapManager::BuildRuleBitTable.
+        if (allUserRule_ + 1 > FIREWALL_RULE_BIT_MAX - 1) {
+            return FIREWALL_ERR_EXCEED_MAX_BIT;
+        }
+        int32_t ret = CheckRuleConstraint(rule);
+        if (ret != FIREWALL_SUCCESS) {
+            return ret;
+        }
+        int32_t newRuleId = NetFirewallDbHelper::GetInstance().AddFirewallRuleRecord(*rule);
+        if (newRuleId < 0) {
+            return FIREWALL_ERR_INTERNAL;
+        }
+        rule->ruleId = newRuleId;
+        allUserRule_++;
+        UpdateUserRuleSize(rule->userId, true);
+        insertedRules.emplace_back(rule);
+    }
+    return FIREWALL_OK;
+}
+
+int32_t NetFirewallRuleManager::CommitChainTransaction(int32_t chainId, int32_t callerAppId)
+{
+    if (chainId < 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    std::lock_guard<std::shared_mutex> locker(setFirewallRuleMutex_);
+    auto staging = chainStagingRules_.find(std::make_pair(chainId, callerAppId));
+    if (staging == chainStagingRules_.end()) {
+        return FIREWALL_ERR_NO_CHAIN_TRANSACTION;
+    }
+    if (chainId > 0) {
+        NetFirewallChainInfo chain;
+        int32_t chainRet = CheckFirewallChainExist(chainId, chain);
+        if (chainRet != FIREWALL_SUCCESS) {
+            NETMGR_EXT_LOG_E("CommitChainTransaction chain not exist, chainId=%{public}d", chainId);
+            chainStagingRules_.erase(staging);
+            return chainRet;
+        }
+    }
+    std::vector<sptr<NetFirewallRule>> stagedRules = staging->second;
+    std::vector<int32_t> stagedRuleIds;
+    std::vector<sptr<NetFirewallRule>> insertedRules;
+    int32_t ret = CommitStagedRulesToDb(stagedRules, stagedRuleIds, insertedRules, chainId, callerAppId);
+    if (ret != FIREWALL_OK) {
+        return ret;
+    }
+    ret = DistributeRulesToNative(NetFirewallRuleType::RULE_ALL);
+    if (ret == FIREWALL_SUCCESS) {
+        chainStagingRules_.erase(staging);
+        return ret;
+    }
+    RollbackCommittedChainOnDistributeFailure(stagedRules, stagedRuleIds, insertedRules,
+        std::make_pair(chainId, callerAppId));
+    return ret;
+}
+
+int32_t NetFirewallRuleManager::CommitStagedRulesToDb(const std::vector<sptr<NetFirewallRule>> &stagedRules,
+    std::vector<int32_t> &stagedRuleIds, std::vector<sptr<NetFirewallRule>> &insertedRules,
+    int32_t chainId, int32_t callerAppId)
+{
+    auto &dbHelper = NetFirewallDbHelper::GetInstance();
+    stagedRuleIds.reserve(stagedRules.size());
+    for (const auto &rule : stagedRules) {
+        stagedRuleIds.push_back(rule ? rule->ruleId : 0);
+    }
+    auto rollback = [&]() {
+        (void)dbHelper.RollBackTransaction();
+        for (const auto &inserted : insertedRules) {
+            allUserRule_--;
+            UpdateUserRuleSize(inserted->userId, false);
+            inserted->ruleId = 0;
+        }
+        chainStagingRules_.erase(std::make_pair(chainId, callerAppId));
+    };
+    int32_t ret = dbHelper.BeginTransaction();
+    if (ret != FIREWALL_OK) {
+        chainStagingRules_.erase(std::make_pair(chainId, callerAppId));
+        return FIREWALL_ERR_INTERNAL;
+    }
+    ret = InsertStagedRules(stagedRules, insertedRules);
+    if (ret != FIREWALL_OK) {
+        rollback();
+        return ret;
+    }
+    ret = dbHelper.CommitTransaction();
+    if (ret != FIREWALL_OK) {
+        rollback();
+        return FIREWALL_ERR_INTERNAL;
+    }
+    return FIREWALL_OK;
+}
+
+bool NetFirewallRuleManager::DeleteCommittedChainRules(const std::vector<sptr<NetFirewallRule>> &insertedRules)
+{
+    auto &dbHelper = NetFirewallDbHelper::GetInstance();
+    if (dbHelper.BeginTransaction() != FIREWALL_OK) {
+        return false;
+    }
+    bool allDeleted = true;
+    for (const auto &inserted : insertedRules) {
+        if (dbHelper.DeleteFirewallRuleRecord(inserted->userId, inserted->ruleId) != FIREWALL_OK) {
+            allDeleted = false;
+            break;
+        }
+    }
+    if (!allDeleted) {
+        (void)dbHelper.RollBackTransaction();
+        return false;
+    }
+    // CommitTransaction releases transactionLock_ even when commit fails.
+    return dbHelper.CommitTransaction() == FIREWALL_OK;
+}
+
+void NetFirewallRuleManager::RollbackCommittedChainOnDistributeFailure(
+    const std::vector<sptr<NetFirewallRule>> &stagedRules,
+    const std::vector<int32_t> &stagedRuleIds,
+    const std::vector<sptr<NetFirewallRule>> &insertedRules,
+    const std::pair<int32_t, int32_t> &stagingKey)
+{
+    // DistributeRulesToNative recorded the failed push result before this call; capture it
+    // before the best-effort resync overwrites the dump state.
+    int32_t pushRet = static_cast<int32_t>(lastRulePushResult_.load());
+    uint64_t lastSetRuleSecond = currentSetRuleSecond_.load();
+    bool dbRestored = DeleteCommittedChainRules(insertedRules);
+    if (dbRestored) {
+        for (const auto &inserted : insertedRules) {
+            allUserRule_--;
+            UpdateUserRuleSize(inserted->userId, false);
+        }
+        for (size_t i = 0; i < stagedRules.size(); ++i) {
+            if (stagedRules[i] != nullptr) {
+                stagedRules[i]->ruleId = stagedRuleIds[i];
+            }
+        }
+    } else {
+        // DB compensation failed and the committed rules remain persisted: keep counters and
+        // committed ruleIds aligned with DB, and finish the transaction to avoid retrying
+        // duplicate inserts from staging.
+        chainStagingRules_.erase(stagingKey);
+    }
+    // Best-effort resync BPF from the current DB state; keep original push dump state and return code.
+    (void)DistributeRulesToNative(NetFirewallRuleType::RULE_ALL);
+    currentSetRuleSecond_.store(lastSetRuleSecond);
+    lastRulePushResult_.store(pushRet);
+    if (dbRestored) {
+        NETMGR_EXT_LOG_E("CommitChainTransaction push native failed: %{public}d, compensated db", pushRet);
+    } else {
+        NETMGR_EXT_LOG_E(
+            "CommitChainTransaction push native failed: %{public}d, compensate db failed, chainId=%{public}d",
+            pushRet, stagingKey.first);
+    }
+}
+
+int32_t NetFirewallRuleManager::AbortChainTransaction(int32_t chainId, int32_t callerAppId)
+{
+    if (chainId < 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    std::lock_guard<std::shared_mutex> locker(setFirewallRuleMutex_);
+    auto staging = chainStagingRules_.find(std::make_pair(chainId, callerAppId));
+    if (staging == chainStagingRules_.end()) {
+        NETMGR_EXT_LOG_W("AbortChainTransaction no active transaction, chainId=%{public}d caller=%{public}d",
+            chainId, callerAppId);
+        return FIREWALL_ERR_NO_CHAIN_TRANSACTION;
+    }
+    chainStagingRules_.erase(staging);
+    NETMGR_EXT_LOG_I("AbortChainTransaction success, chainId=%{public}d", chainId);
     return FIREWALL_SUCCESS;
 }
 
@@ -348,6 +1102,14 @@ int32_t NetFirewallRuleManager::GetAllRuleConstraint(const int32_t userId)
 
 int32_t NetFirewallRuleManager::CheckRuleConstraint(const sptr<NetFirewallRule> &rule)
 {
+    if (rule->chainId > 0) {
+        NetFirewallChainInfo chain;
+        int32_t chainRet = CheckFirewallChainExist(rule->chainId, chain);
+        if (chainRet != FIREWALL_SUCCESS) {
+            NETMGR_EXT_LOG_E("CheckRuleConstraint chain check failed: %{public}d", chainRet);
+            return chainRet;
+        }
+    }
     int32_t ret = CheckUserExist(rule->userId);
     if (ret != FIREWALL_SUCCESS) {
         return ret;
@@ -430,6 +1192,11 @@ bool NetFirewallRuleManager::ExtractIpRules(const std::vector<NetFirewallRule> &
         ipRule->localPorts = rule.localPorts;
         ipRule->remotePorts = rule.remotePorts;
         ipRule->interface = rule.interface;
+        ipRule->chainId = rule.chainId;
+        ipRule->priority = rule.priority;
+        ipRule->isLogEnabled = rule.isLogEnabled;
+        ipRule->ownerAppId = rule.ownerAppId;
+        ipRule->ruleId = rule.ruleId;
         ipRules.emplace_back(std::move(ipRule));
     }
     return ipRules.size() > 0;
@@ -493,32 +1260,28 @@ int32_t NetFirewallRuleManager::HandleIpTypeForDistributeRules(std::vector<NetFi
 {
     std::vector<sptr<NetFirewallIpRule>> ipRules;
     if (ExtractIpRules(rules, ipRules)) {
-        NetFirewallRuleNativeHelper::GetInstance().SetFirewallIpRules(ipRules);
-    } else {
-        NetFirewallRuleNativeHelper::GetInstance().ClearFirewallRules(NetFirewallRuleType::RULE_IP);
+        return NetFirewallRuleNativeHelper::GetInstance().SetFirewallIpRules(ipRules);
     }
-    return FIREWALL_SUCCESS;
+    return NetFirewallRuleNativeHelper::GetInstance().ClearFirewallRules(NetFirewallRuleType::RULE_IP);
 }
 
 int32_t NetFirewallRuleManager::HandleDnsTypeForDistributeRules(std::vector<NetFirewallRule> &rules)
 {
     std::vector<sptr<NetFirewallDnsRule>> dnsRules;
     if (ExtractDnsRules(rules, dnsRules)) {
-        NetFirewallRuleNativeHelper::GetInstance().SetFirewallDnsRules(dnsRules);
-    } else {
-        NetFirewallRuleNativeHelper::GetInstance().ClearFirewallRules(NetFirewallRuleType::RULE_DNS);
+        return NetFirewallRuleNativeHelper::GetInstance().SetFirewallDnsRules(dnsRules);
     }
-    return FIREWALL_SUCCESS;
+    return NetFirewallRuleNativeHelper::GetInstance().ClearFirewallRules(NetFirewallRuleType::RULE_DNS);
 }
 
 int32_t NetFirewallRuleManager::HandleDomainTypeForDistributeRules(std::vector<NetFirewallRule> &rules)
 {
     std::vector<sptr<NetFirewallDomainRule>> domainRules;
-    NetFirewallRuleNativeHelper::GetInstance().ClearFirewallRules(NetFirewallRuleType::RULE_DOMAIN);
-    if (ExtractDomainRules(rules, domainRules)) {
-        NetFirewallRuleNativeHelper::GetInstance().SetFirewallDomainRules(domainRules);
+    int32_t ret = NetFirewallRuleNativeHelper::GetInstance().ClearFirewallRules(NetFirewallRuleType::RULE_DOMAIN);
+    if (ret != FIREWALL_SUCCESS || !ExtractDomainRules(rules, domainRules)) {
+        return ret;
     }
-    return FIREWALL_SUCCESS;
+    return NetFirewallRuleNativeHelper::GetInstance().SetFirewallDomainRules(domainRules);
 }
 
 int32_t NetFirewallRuleManager::GetCurrentAccountId()
@@ -539,11 +1302,13 @@ int32_t NetFirewallRuleManager::OpenOrCloseNativeFirewall(bool isOpen)
     NetmanagerHiTrace::NetmanagerStartSyncTrace("OpenOrCloseNativeFirewall");
     if (!isOpen) {
         NETMGR_EXT_LOG_I("OpenOrCloseNativeFirewall: firewall disabled");
-        NetFirewallRuleNativeHelper::GetInstance().ClearFirewallRules(NetFirewallRuleType::RULE_ALL);
-        return FIREWALL_SUCCESS;
+        int32_t ret = NetFirewallRuleNativeHelper::GetInstance().ClearFirewallRules(NetFirewallRuleType::RULE_ALL);
+        SetNetFirewallDumpMessage(ret);
+        NetmanagerHiTrace::NetmanagerFinishSyncTrace("OpenOrCloseNativeFirewall");
+        return ret;
     }
     NetFirewallPolicyManager::GetInstance().InitNetfirewallPolicy();
-    int32_t ret = SetRulesToNativeByType(NetFirewallRuleType::RULE_ALL);
+    int32_t ret = DistributeRulesToNative(NetFirewallRuleType::RULE_ALL);
     SetNetFirewallDumpMessage(ret);
     NetmanagerHiTrace::NetmanagerFinishSyncTrace("OpenOrCloseNativeFirewall");
     return ret;
@@ -555,11 +1320,20 @@ int32_t NetFirewallRuleManager::DistributeRulesToNative(NetFirewallRuleType type
     NetmanagerHiTrace::NetmanagerStartSyncTrace("DistributeRulesToNative");
     if (!NetFirewallPolicyManager::GetInstance().IsFirewallOpen()) {
         NETMGR_EXT_LOG_I("DistributeRulesToNative: firewall disabled");
-        NetFirewallRuleNativeHelper::GetInstance().ClearFirewallRules(NetFirewallRuleType::RULE_ALL);
-        return FIREWALL_SUCCESS;
+        int32_t ret = NetFirewallRuleNativeHelper::GetInstance().ClearFirewallRules(NetFirewallRuleType::RULE_ALL);
+        SetNetFirewallDumpMessage(ret);
+        NetmanagerHiTrace::NetmanagerFinishSyncTrace("DistributeRulesToNative");
+        return ret;
     }
 
-    int32_t ret = SetRulesToNativeByType(type);
+    int32_t ret = DistributeChainConfigsToNative();
+    if (ret != FIREWALL_SUCCESS) {
+        NETMGR_EXT_LOG_E("DistributeRulesToNative: distribute chain configs failed: %{public}d", ret);
+        NetmanagerHiTrace::NetmanagerFinishSyncTrace("DistributeRulesToNative");
+        SetNetFirewallDumpMessage(ret);
+        return ret;
+    }
+    ret = SetRulesToNativeByType(type);
     NetmanagerHiTrace::NetmanagerFinishSyncTrace("DistributeRulesToNative");
     SetNetFirewallDumpMessage(ret);
     return ret;
@@ -584,15 +1358,15 @@ int32_t NetFirewallRuleManager::SetRulesToNativeByType(const NetFirewallRuleType
             ret = HandleDomainTypeForDistributeRules(rules);
             break;
         case NetFirewallRuleType::RULE_ALL: {
-            if (rules.empty()) {
-                break;
-            }
             NetFirewallRuleNativeHelper::GetInstance().ClearFirewallRules(NetFirewallRuleType::RULE_ALL);
             // set default action to bpf map
             NetFirewallPolicyManager::GetInstance().InitNetfirewallPolicy();
-            ret = HandleIpTypeForDistributeRules(rules);
-            ret += HandleDnsTypeForDistributeRules(rules);
-            ret += HandleDomainTypeForDistributeRules(rules);
+            if (!rules.empty()) {
+                ret = HandleIpTypeForDistributeRules(rules);
+                ret += HandleDnsTypeForDistributeRules(rules);
+                ret += HandleDomainTypeForDistributeRules(rules);
+            }
+            ret += DistributeChainConfigsToNative();
             break;
         }
         default:

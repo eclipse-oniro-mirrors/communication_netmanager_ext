@@ -128,14 +128,100 @@ public:
      */
     int32_t GetNetFirewallRules(const int32_t userId, const sptr<RequestParam> &requestParam,
         sptr<FirewallRulePage> &info) override;
+
+    /**
+     * Get the rules of the specified chain
+     *
+     * @param chainId Chain ID, 0 is the default chain
+     * @param requestParam Paging in parameter information
+     * @param info Paging data information
+     * @param ownerAppId Owner filter requested by the caller
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t GetNetFirewallChainRules(int32_t chainId, const sptr<RequestParam> &requestParam,
+        sptr<FirewallRulePage> &info, int32_t ownerAppId) override;
+
     /**
      * Get information about the specified rule ID
      *
+     * @param userId User ID
      * @param ruleId Rule ID
      * @param rule Return to firewall rules
      * @return Returns 0 success. Otherwise fail
      */
     int32_t GetNetFirewallRule(const int32_t userId, const int32_t ruleId, sptr<NetFirewallRule> &rule) override;
+
+    /**
+     * Create a firewall chain; the default chain(chainId = 0) is synthesized and cannot be created.
+     *
+     * @param chain Chain configuration, chainId is ignored and assigned by the service
+     * @param chainId Return the generated chain ID
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t CreateNetFirewallChain(const sptr<NetFirewallChainConfig> &chain, int32_t &chainId) override;
+
+    /**
+     * Delete a firewall chain; the default chain(chainId = 0) cannot be deleted.
+     *
+     * @param chainId Chain ID
+     * @return Returns 0 success. Otherwise fail;
+     */
+    int32_t DeleteNetFirewallChain(int32_t chainId) override;
+
+    /**
+     * Update a firewall chain's default actions, priority, owner and authorized app IDs.
+     *
+     * @param chainId Chain ID
+     * @param chain Chain configuration to update
+     * @return Returns 0 success. Otherwise fail;
+     */
+    int32_t UpdateNetFirewallChain(int32_t chainId, const sptr<NetFirewallChainUpdateConfig> &chain) override;
+
+    /**
+     * Get all firewall chains, including the synthesized default chain.
+     *
+     * @param chains Return all chain information, including ruleCount and usageAppIds
+     * @return Returns 0 success. Otherwise fail
+     */
+    int32_t GetNetFirewallChains(std::vector<sptr<NetFirewallChainInfo>> &chains) override;
+
+    /**
+     * Begin a chain-level transaction and create the in-memory staging area for the chain.
+     * The default chain(chainId = 0) is allowed; a duplicate transaction is rejected.
+     *
+     * @param chainId Chain ID whose rules will be staged
+     * @return Returns 0 success. Otherwise fail;
+     */
+    int32_t BeginNetFirewallChainTransaction(int32_t chainId) override;
+
+    /**
+     * Add a rule to the active chain transaction's staging area.
+     * The rule is not written to the database and does not trigger a rebuild until commit.
+     *
+     * @param chainId Chain ID; overrides the chainId in the rule
+     * @param rule Rule to stage; ownerAppId is forced by the service
+     * @param ruleId Return the rule ID pre-allocated by the service
+     * @return Returns 0 success. Otherwise fail;
+     */
+    int32_t AddNetFirewallChainRule(int32_t chainId, const sptr<NetFirewallRule> &rule, int32_t &ruleId) override;
+
+    /**
+     * Commit the active chain transaction: persist staged rules in one DB transaction and
+     * trigger one full rebuild of native rules and chain configs.
+     *
+     * @param chainId Chain ID
+     * @return Returns 0 success. Otherwise fail;
+     */
+    int32_t CommitNetFirewallChainTransaction(int32_t chainId) override;
+
+    /**
+     * Abort the active chain transaction and discard all staged rules.
+     * The database and native BPF maps remain unchanged.
+     *
+     * @param chainId Chain ID
+     * @return Returns 0 success. Otherwise fail;
+     */
+    int32_t AbortNetFirewallChainTransaction(int32_t chainId) override;
 
     /**
      * Get all interception records

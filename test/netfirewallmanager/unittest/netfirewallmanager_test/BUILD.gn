@@ -38,6 +38,8 @@ ohos_unittest("netfirewallmanager_test") {
     "mock_napi.cpp",
     "mock_netsys_watermark.cpp",
     "netfirewall_ani_watermark_test.cpp",
+    "netfirewall_chain_ipc_test.cpp",
+    "netfirewall_chain_stub_test.cpp",
     "netfirewall_client_test.cpp",
     "netfirewall_common_test.cpp",
     "netfirewall_default_rule_parser_test.cpp",

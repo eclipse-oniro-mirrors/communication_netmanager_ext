@@ -117,6 +117,101 @@ void GetInterceptRecordCallbacks(napi_env env, napi_status status, void *data)
     BaseAsyncWork::AsyncWorkCallback<GetInterceptRecordsContext, NetFirewallExec::GetInterceptRecordCallbacks>(
         env, status, data);
 }
+
+void ExecGetNetFirewallChainRules(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<GetNetFirewallChainRulesContext, NetFirewallExec::ExecGetNetFirewallChainRules>(
+        env, data);
+}
+
+void GetNetFirewallChainRulesCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<GetNetFirewallChainRulesContext,
+        NetFirewallExec::GetNetFirewallChainRulesCallback>(env, status, data);
+}
+
+void ExecCreateChain(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<CreateChainContext, NetFirewallExec::ExecCreateChain>(env, data);
+}
+
+void CreateChainCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<CreateChainContext, NetFirewallExec::CreateChainCallback>(env, status, data);
+}
+
+void ExecDeleteChain(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<DeleteChainContext, NetFirewallExec::ExecDeleteChain>(env, data);
+}
+
+void DeleteChainCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<DeleteChainContext, NetFirewallExec::DeleteChainCallback>(env, status, data);
+}
+
+void ExecUpdateChain(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<UpdateChainContext, NetFirewallExec::ExecUpdateChain>(env, data);
+}
+
+void UpdateChainCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<UpdateChainContext, NetFirewallExec::UpdateChainCallback>(env, status, data);
+}
+
+void ExecGetChains(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<GetChainsContext, NetFirewallExec::ExecGetChains>(env, data);
+}
+
+void GetChainsCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<GetChainsContext, NetFirewallExec::GetChainsCallback>(env, status, data);
+}
+
+void ExecBeginChainTransaction(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<ChainTransactionContext, NetFirewallExec::ExecBeginChainTransaction>(env, data);
+}
+
+void BeginChainTransactionCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<ChainTransactionContext,
+        NetFirewallExec::BeginChainTransactionCallback>(env, status, data);
+}
+
+void ExecAddChainRule(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<AddChainRuleContext, NetFirewallExec::ExecAddChainRule>(env, data);
+}
+
+void AddChainRuleCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<AddChainRuleContext, NetFirewallExec::AddChainRuleCallback>(env, status, data);
+}
+
+void ExecCommitChainTransaction(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<ChainTransactionContext, NetFirewallExec::ExecCommitChainTransaction>(env, data);
+}
+
+void CommitChainTransactionCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<ChainTransactionContext,
+        NetFirewallExec::CommitChainTransactionCallback>(env, status, data);
+}
+
+void ExecAbortChainTransaction(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<ChainTransactionContext, NetFirewallExec::ExecAbortChainTransaction>(env, data);
+}
+
+void AbortChainTransactionCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<ChainTransactionContext,
+        NetFirewallExec::AbortChainTransactionCallback>(env, status, data);
+}
 } // namespace NetFirewallAsyncWork
 } // namespace NetManagerStandard
 } // namespace OHOS

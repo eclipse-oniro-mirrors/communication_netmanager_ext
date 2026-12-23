@@ -18,16 +18,16 @@
 #include <unistd.h>
 
 #include "errors.h"
+#include "i_net_intercept_record_callback.h"
 #include "ipc_object_stub.h"
 #include "ipc_skeleton.h"
 #include "ipc_types.h"
 #include "message_parcel.h"
 #include "netfirewall_hisysevent.h"
+#include "netfirewall_stub.h"
 #include "netmanager_base_common_utils.h"
 #include "netmanager_base_permission.h"
 #include "netmgr_ext_log_wrapper.h"
-#include "netfirewall_stub.h"
-#include "i_net_intercept_record_callback.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -53,6 +53,28 @@ void NetFirewallStub::InitGlobalFilterFuncMap()
         &NetFirewallStub::OnGetPacketFilterGlobalStatus};
     memberFuncMap_[static_cast<uint32_t>(SET_NETWORK_WATER_MARK)] = {PERMISSION_MANAGE_NET_FIREWALL,
         &NetFirewallStub::OnSetNetworkWaterMark};
+}
+
+void NetFirewallStub::InitGlobalChainFuncMap()
+{
+    memberFuncMap_[static_cast<uint32_t>(CREATE_NET_FIREWALL_CHAIN)] = {PERMISSION_MANAGE_NET_FIREWALL,
+        &NetFirewallStub::OnCreateNetFirewallChain};
+    memberFuncMap_[static_cast<uint32_t>(DELETE_NET_FIREWALL_CHAIN)] = {PERMISSION_MANAGE_NET_FIREWALL,
+        &NetFirewallStub::OnDeleteNetFirewallChain};
+    memberFuncMap_[static_cast<uint32_t>(UPDATE_NET_FIREWALL_CHAIN)] = {PERMISSION_MANAGE_NET_FIREWALL,
+        &NetFirewallStub::OnUpdateNetFirewallChain};
+    memberFuncMap_[static_cast<uint32_t>(GET_NET_FIREWALL_CHAINS)] = {PERMISSION_GET_NET_FIREWALL,
+        &NetFirewallStub::OnGetNetFirewallChains};
+    memberFuncMap_[static_cast<uint32_t>(BEGIN_NET_FIREWALL_CHAIN_TRANSACTION)] = {PERMISSION_MANAGE_NET_FIREWALL,
+        &NetFirewallStub::OnBeginNetFirewallChainTransaction};
+    memberFuncMap_[static_cast<uint32_t>(ADD_NET_FIREWALL_CHAIN_RULE)] = {PERMISSION_MANAGE_NET_FIREWALL,
+        &NetFirewallStub::OnAddNetFirewallChainRule};
+    memberFuncMap_[static_cast<uint32_t>(COMMIT_NET_FIREWALL_CHAIN_TRANSACTION)] = {PERMISSION_MANAGE_NET_FIREWALL,
+        &NetFirewallStub::OnCommitNetFirewallChainTransaction};
+    memberFuncMap_[static_cast<uint32_t>(ABORT_NET_FIREWALL_CHAIN_TRANSACTION)] = {PERMISSION_MANAGE_NET_FIREWALL,
+        &NetFirewallStub::OnAbortNetFirewallChainTransaction};
+    memberFuncMap_[static_cast<uint32_t>(GET_NET_FIREWALL_CHAIN_RULES)] = {PERMISSION_GET_NET_FIREWALL,
+        &NetFirewallStub::OnGetNetFirewallChainRules};
 }
 
 NetFirewallStub::NetFirewallStub()
@@ -101,6 +123,7 @@ NetFirewallStub::NetFirewallStub()
     memberFuncMap_[static_cast<uint32_t>(GET_TPROXY_FD)] = {PERMISSION_TRAFFIC_FILTER,
         &NetFirewallStub::OnGetTproxyFd};
     InitPacketCaptureFuncMap();
+    InitGlobalChainFuncMap();
 }
 
 void NetFirewallStub::InitPacketCaptureFuncMap()
@@ -345,6 +368,177 @@ int32_t NetFirewallStub::OnGetNetFirewallRule(MessageParcel &data, MessageParcel
         }
     }
     NetFirewallHisysEvent::SendFirewallRequestReport(userId, ret);
+    return ret;
+}
+
+int32_t NetFirewallStub::OnCreateNetFirewallChain(MessageParcel &data, MessageParcel &reply)
+{
+    sptr<NetFirewallChainConfig> chain = NetFirewallChainConfig::Unmarshalling(data);
+    if (chain == nullptr) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    int32_t chainId = 0;
+    int32_t ret = CreateNetFirewallChain(chain, chainId);
+    if (ret == FIREWALL_SUCCESS && !reply.WriteInt32(chainId)) {
+        return NETMANAGER_EXT_ERR_WRITE_REPLY_FAIL;
+    }
+    return ret;
+}
+
+int32_t NetFirewallStub::OnDeleteNetFirewallChain(MessageParcel &data, MessageParcel &reply)
+{
+    int32_t chainId = 0;
+    if (!data.ReadInt32(chainId)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    if (chainId <= 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    return DeleteNetFirewallChain(chainId);
+}
+
+int32_t NetFirewallStub::OnUpdateNetFirewallChain(MessageParcel &data, MessageParcel &reply)
+{
+    int32_t chainId = 0;
+    if (!data.ReadInt32(chainId)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    sptr<NetFirewallChainUpdateConfig> chain = NetFirewallChainUpdateConfig::Unmarshalling(data);
+    if (chain == nullptr) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    if (chainId <= 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    return UpdateNetFirewallChain(chainId, chain);
+}
+
+int32_t NetFirewallStub::OnGetNetFirewallChains(MessageParcel &data, MessageParcel &reply)
+{
+    std::vector<sptr<NetFirewallChainInfo>> chains;
+    int32_t ret = GetNetFirewallChains(chains);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    if (chains.size() > static_cast<size_t>(FIREWALL_CHAIN_MAX) ||
+        !reply.WriteUint32(static_cast<uint32_t>(chains.size()))) {
+        return NETMANAGER_EXT_ERR_WRITE_REPLY_FAIL;
+    }
+    for (const auto &chain : chains) {
+        if (chain == nullptr || !chain->Marshalling(reply)) {
+            return NETMANAGER_EXT_ERR_WRITE_REPLY_FAIL;
+        }
+    }
+    return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallStub::OnBeginNetFirewallChainTransaction(MessageParcel &data, MessageParcel &reply)
+{
+    int32_t chainId = 0;
+    if (!data.ReadInt32(chainId)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    if (chainId < 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    return BeginNetFirewallChainTransaction(chainId);
+}
+
+int32_t NetFirewallStub::OnAddNetFirewallChainRule(MessageParcel &data, MessageParcel &reply)
+{
+    int32_t chainId = 0;
+    if (!data.ReadInt32(chainId)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    sptr<NetFirewallRule> rule = NetFirewallRule::Unmarshalling(data);
+    if (rule == nullptr || chainId < 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    if (rule->ruleName.empty() || rule->ruleName.size() > MAX_RULE_NAME_LEN ||
+        rule->ruleDescription.size() > MAX_RULE_DESCRIPTION_LEN) {
+        NETMANAGER_EXT_LOGE("rule name or description is too long");
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    if (rule->localIps.size() > MAX_RULE_IP_COUNT || rule->remoteIps.size() > MAX_RULE_IP_COUNT) {
+        NETMGR_EXT_LOG_E("ip invalid, size is too long.");
+        return FIREWALL_ERR_EXCEED_MAX_IP;
+    }
+
+    if (rule->localPorts.size() > MAX_RULE_PORT_COUNT || rule->remotePorts.size() > MAX_RULE_PORT_COUNT) {
+        NETMGR_EXT_LOG_E("port invalid, size is too long.");
+        return FIREWALL_ERR_EXCEED_MAX_PORT;
+    }
+
+    if (rule->domains.size() > MAX_RULE_DOMAIN_COUNT) {
+        NETMGR_EXT_LOG_E("domain invalid, size is too long.");
+        return FIREWALL_ERR_EXCEED_MAX_DOMAIN;
+    }
+
+    int32_t ruleId = 0;
+    int32_t ret = AddNetFirewallChainRule(chainId, rule, ruleId);
+    if (ret == FIREWALL_SUCCESS && !reply.WriteInt32(ruleId)) {
+        return NETMANAGER_EXT_ERR_WRITE_REPLY_FAIL;
+    }
+    return ret;
+}
+
+int32_t NetFirewallStub::OnCommitNetFirewallChainTransaction(MessageParcel &data, MessageParcel &reply)
+{
+    int32_t chainId = 0;
+    if (!data.ReadInt32(chainId)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    if (chainId < 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    return CommitNetFirewallChainTransaction(chainId);
+}
+
+int32_t NetFirewallStub::OnAbortNetFirewallChainTransaction(MessageParcel &data, MessageParcel &reply)
+{
+    int32_t chainId = 0;
+    if (!data.ReadInt32(chainId)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    if (chainId < 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    return AbortNetFirewallChainTransaction(chainId);
+}
+
+int32_t NetFirewallStub::OnGetNetFirewallChainRules(MessageParcel &data, MessageParcel &reply)
+{
+    int32_t chainId = 0;
+    if (!data.ReadInt32(chainId)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    if (chainId < 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    int32_t ownerAppId = FIREWALL_OWNER_QUERY_ALL;
+    if (!data.ReadInt32(ownerAppId)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    sptr<RequestParam> param = RequestParam::Unmarshalling(data);
+    if (param == nullptr) {
+        NETMGR_EXT_LOG_E("param is nullptr.");
+        return FIREWALL_ERR_INTERNAL;
+    }
+    if (param->page < 1 || param->page > FIREWALL_USER_MAX_RULE || param->pageSize < 1 ||
+        param->pageSize > static_cast<int32_t>(MAX_PAGE_SIZE) ||
+        param->orderField != NetFirewallOrderField::ORDER_BY_RULE_NAME ||
+        (param->orderType != NetFirewallOrderType::ORDER_ASC && param->orderType != NetFirewallOrderType::ORDER_DESC)) {
+        NETMANAGER_EXT_LOGE("GetNetFirewallChainRules requestParam is invalid");
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    sptr<FirewallRulePage> info = sptr<FirewallRulePage>::MakeSptr();
+    if (info == nullptr) {
+        return FIREWALL_ERR_INTERNAL;
+    }
+    int32_t ret = GetNetFirewallChainRules(chainId, param, info, ownerAppId);
+    if (ret == FIREWALL_SUCCESS && !info->Marshalling(reply)) {
+        return NETMANAGER_EXT_ERR_WRITE_REPLY_FAIL;
+    }
     return ret;
 }
 

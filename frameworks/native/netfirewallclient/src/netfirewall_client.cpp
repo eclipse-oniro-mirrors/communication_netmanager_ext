@@ -109,6 +109,98 @@ int32_t NetFirewallClient::GetNetFirewallRule(const int32_t userId, const int32_
     return proxy->GetNetFirewallRule(userId, ruleId, rule);
 }
 
+int32_t NetFirewallClient::GetNetFirewallChainRules(int32_t chainId, const sptr<RequestParam> &requestParam,
+    sptr<FirewallRulePage> &info, int32_t ownerAppId)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("GetNetFirewallChainRules proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->GetNetFirewallChainRules(chainId, requestParam, info, ownerAppId);
+}
+
+int32_t NetFirewallClient::CreateNetFirewallChain(const sptr<NetFirewallChainConfig> &chain, int32_t &chainId)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("CreateNetFirewallChain proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->CreateNetFirewallChain(chain, chainId);
+}
+
+int32_t NetFirewallClient::DeleteNetFirewallChain(int32_t chainId)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("DeleteNetFirewallChain proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->DeleteNetFirewallChain(chainId);
+}
+
+int32_t NetFirewallClient::UpdateNetFirewallChain(int32_t chainId, const sptr<NetFirewallChainUpdateConfig> &chain)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("UpdateNetFirewallChain proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->UpdateNetFirewallChain(chainId, chain);
+}
+
+int32_t NetFirewallClient::GetNetFirewallChains(std::vector<sptr<NetFirewallChainInfo>> &chains)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("GetNetFirewallChains proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->GetNetFirewallChains(chains);
+}
+
+int32_t NetFirewallClient::BeginNetFirewallChainTransaction(int32_t chainId)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("BeginNetFirewallChainTransaction proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->BeginNetFirewallChainTransaction(chainId);
+}
+
+int32_t NetFirewallClient::AddNetFirewallChainRule(int32_t chainId, const sptr<NetFirewallRule> &rule,
+    int32_t &ruleId)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("AddNetFirewallChainRule proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->AddNetFirewallChainRule(chainId, rule, ruleId);
+}
+
+int32_t NetFirewallClient::CommitNetFirewallChainTransaction(int32_t chainId)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("CommitNetFirewallChainTransaction proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->CommitNetFirewallChainTransaction(chainId);
+}
+
+int32_t NetFirewallClient::AbortNetFirewallChainTransaction(int32_t chainId)
+{
+    sptr<INetFirewallService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("AbortNetFirewallChainTransaction proxy is nullptr");
+        return NETMANAGER_EXT_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->AbortNetFirewallChainTransaction(chainId);
+}
+
 int32_t NetFirewallClient::RegisterInterceptRecordsCallback(const sptr<INetInterceptRecordCallback> &callback)
 {
     sptr<INetFirewallService> proxy = GetProxy();
