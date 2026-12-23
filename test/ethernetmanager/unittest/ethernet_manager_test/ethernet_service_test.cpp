@@ -626,7 +626,7 @@ HWTEST_F(EtherNetServiceTest, RegisterCustomEapCallbackTest001, TestSize.Level1)
     EthernetService ethernetService;
     NetType netType = NetType::WLAN0;
     auto ret = ethernetService.RegisterCustomEapCallback(static_cast<int>(netType), g_registerEapCallback);
-    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_EQ(ret, NETMANAGER_EXT_ERR_PERMISSION_DENIED);
 }
  
 HWTEST_F(EtherNetServiceTest, UnRegisterCustomEapCallbackTest001, TestSize.Level1)
@@ -634,7 +634,7 @@ HWTEST_F(EtherNetServiceTest, UnRegisterCustomEapCallbackTest001, TestSize.Level
     EthernetService ethernetService;
     NetType netType = NetType::WLAN0;
     auto ret = ethernetService.UnRegisterCustomEapCallback(static_cast<int>(netType), g_registerEapCallback);
-    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_EQ(ret, NETMANAGER_EXT_ERR_PERMISSION_DENIED);
 }
  
 HWTEST_F(EtherNetServiceTest, NotifyWpaEapInterceptInfoTest001, TestSize.Level1)
@@ -649,6 +649,25 @@ HWTEST_F(EtherNetServiceTest, NotifyWpaEapInterceptInfoTest001, TestSize.Level1)
     std::vector<uint8_t> tmp = {0x11, 0x12};
     eapData->eapBuffer = tmp;
     auto ret = ethernetService.NotifyWpaEapInterceptInfo(static_cast<int>(netType), eapData);
+    EXPECT_EQ(ret, NETMANAGER_EXT_ERR_PERMISSION_DENIED);
+}
+
+HWTEST_F(EtherNetServiceTest, CustomEapCallbackPermissionGrantedTest002, TestSize.Level1)
+{
+    SetMockCheckPermissionResult(true);
+    EthernetService ethernetService;
+    NetType netType = NetType::WLAN0;
+    auto ret = ethernetService.RegisterCustomEapCallback(static_cast<int>(netType), g_registerEapCallback);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    sptr<EapData> eapData = new (std::nothrow) EapData();
+    eapData->eapCode = 1;
+    eapData->eapType = 13;
+    eapData->msgId = 55;
+    eapData->bufferLen = 4;
+    eapData->eapBuffer = {0x11, 0x12};
+    ret = ethernetService.NotifyWpaEapInterceptInfo(static_cast<int>(netType), eapData);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    ret = ethernetService.UnRegisterCustomEapCallback(static_cast<int>(netType), g_registerEapCallback);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 #endif
