@@ -301,6 +301,7 @@ std::string EthernetManagement::GetMacAddr(const std::string &iface)
         NETMGR_EXT_LOG_E("create unix SOCK_STREAM socket error: %{public}d", errno);
         return "";
     }
+    fdsan_exchange_owner_tag(fd, 0, NETMANAGER_EXT_FDSAN_TAG);
     std::string macAddr;
     struct ifreq ifr = {};
     strncpy_s(ifr.ifr_name, IFNAMSIZ, iface.c_str(), iface.length());
@@ -308,7 +309,7 @@ std::string EthernetManagement::GetMacAddr(const std::string &iface)
     if (ioctl(fd, SIOCGIFHWADDR, &ifr) != -1) {
         macAddr = HwAddrToStr(ifr.ifr_hwaddr.sa_data);
     }
-    close(fd);
+    fdsan_close_with_tag(fd, NETMANAGER_EXT_FDSAN_TAG);
     return macAddr;
 }
 

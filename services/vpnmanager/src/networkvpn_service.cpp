@@ -1069,7 +1069,7 @@ void NetworkVpnService::StoreHeldVpnFd(const std::string &vpnId, int32_t fd)
     auto it = heldVpnFdMap_.find(vpnId);
     if (it != heldVpnFdMap_.end()) {
         if (it->second >= 0) {
-            close(it->second);
+            fdsan_close_with_tag(it->second, 0);
         }
         heldVpnFdMap_.erase(it);
     }
@@ -1084,7 +1084,7 @@ void NetworkVpnService::CloseHeldVpnFd(const std::string &vpnId)
         return;
     }
     if (it->second >= 0) {
-        close(it->second);
+        fdsan_close_with_tag(it->second, 0);
     }
     heldVpnFdMap_.erase(it);
 }
@@ -1102,7 +1102,7 @@ int32_t NetworkVpnService::HoldVpnInterfaceFd(const std::string &vpnId, int32_t 
     int32_t heldFd = dup(fd);
     if (heldFd < 0) {
         NETMGR_EXT_LOG_E("dup vpn interface fd failed, errno: %{public}d", errno);
-        close(fd);
+        fdsan_close_with_tag(fd, 0);
         return NETMANAGER_EXT_ERR_INTERNAL;
     }
     StoreHeldVpnFd(vpnId, heldFd);

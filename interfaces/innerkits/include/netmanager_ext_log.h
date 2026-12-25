@@ -31,6 +31,9 @@ extern "C" {
 #undef LOG_DOMAIN
 #define LOG_DOMAIN 0xD0015B0
 
+// fdsan owner tag: use hilog domain as the business tag
+#define NETMANAGER_EXT_FDSAN_TAG fdsan_create_owner_tag(FDSAN_OWNER_TYPE_DEFAULT, LOG_DOMAIN)
+
 #define NETMANAGER_EXT_LOGE(fmt, ...) NETMANAGER_LOG(ERROR, fmt, ##__VA_ARGS__)
 #define NETMANAGER_EXT_LOGI(fmt, ...) NETMANAGER_LOG(INFO, fmt, ##__VA_ARGS__)
 

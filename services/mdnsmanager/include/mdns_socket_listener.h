@@ -62,6 +62,8 @@ private:
     void ReceiveInSock(int sock);
     uint32_t OpenSocketV4(ifaddrs *ifa);
     uint32_t OpenSocketV6(ifaddrs *ifa, bool ipv6Support);
+    void OpenDefaultSocketV4();
+    void OpenDefaultSocketV6();
     bool Ifaceverification(ifaddrs *ifa, ifaddrs *loaddr);
 
     std::vector<int> socks_;

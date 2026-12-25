@@ -262,7 +262,7 @@ void NetworkVpnClient::CloseTunFdLocked()
 {
     if (tunFd_ >= 0) {
         NETMGR_EXT_LOG_I("close tunfd[%{public}d] of vpn interface", tunFd_.load());
-        close(tunFd_);
+        fdsan_close_with_tag(tunFd_, 0);
         tunFd_ = INVALID_TUN_FD;
     }
 }
@@ -778,7 +778,7 @@ void NetworkVpnClient::RecoverCallback()
                 // fd in the recovery path, otherwise the data plane turns into a black hole.
                 NETMGR_EXT_LOG_I("recover keep alive tunfd[%{public}d] ifname[%{public}s], drop tunfd[%{public}d]",
                     tunFd_.load(), oldIfName, tunFd);
-                close(tunFd);
+                fdsan_close_with_tag(tunFd, 0);
             } else {
                 // The old tun fd is invalid (tun destroyed, or the fd number was closed and reused
                 // by another open): adopt the new fd. Do not close the stale old number, otherwise

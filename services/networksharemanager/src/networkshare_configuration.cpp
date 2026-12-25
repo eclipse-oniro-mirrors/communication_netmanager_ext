@@ -287,15 +287,16 @@ void NetworkShareConfiguration::SetConfigureForShare(bool enabled)
         NETMGR_EXT_LOG_E("SetConfigureForShare Failed to write %s to %s", value, kTcpBeLiberal_);
         return;
     }
+    fdsan_exchange_owner_tag(fd, 0, NETMANAGER_EXT_FDSAN_TAG);
 
     const ssize_t len = strlen(value);
     if (write(fd, value, len) != len) {
         NETMGR_EXT_LOG_E("SetConfigureForShare Failed to write %s to %s", value, kTcpBeLiberal_);
-        close(fd);
+        fdsan_close_with_tag(fd, NETMANAGER_EXT_FDSAN_TAG);
         return;
     }
     NETMGR_EXT_LOG_I("SetConfigureForShare success to write %s to %s", value, kTcpBeLiberal_);
-    close(fd);
+    fdsan_close_with_tag(fd, NETMANAGER_EXT_FDSAN_TAG);
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

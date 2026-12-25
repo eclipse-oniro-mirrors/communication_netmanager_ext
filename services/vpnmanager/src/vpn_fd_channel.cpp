@@ -170,18 +170,19 @@ int32_t VpnFdChannel::GetVpnInterfaceFd(const std::string &ifName)
         NETMGR_EXT_LOG_E("create unix SOCK_STREAM socket error: %{public}d", errno);
         return INVALID_TUN_FD;
     }
+    fdsan_exchange_owner_tag(sockfd, 0, NETMANAGER_EXT_FDSAN_TAG);
 
     timeval rcvTimeout = {1, 0};
     // LCOV_EXCL_START
     if (setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &rcvTimeout, sizeof(rcvTimeout)) < 0) {
         NETMGR_EXT_LOG_E("set SO_RCVTIMEO error: %{public}d", errno);
-        close(sockfd);
+        fdsan_close_with_tag(sockfd, NETMANAGER_EXT_FDSAN_TAG);
         return INVALID_TUN_FD;
     }
     // LCOV_EXCL_STOP
 
     if (ConnectControl(sockfd, CONNECT_TIMEOUT) != NETMANAGER_EXT_SUCCESS) {
-        close(sockfd);
+        fdsan_close_with_tag(sockfd, NETMANAGER_EXT_FDSAN_TAG);
         NETMGR_EXT_LOG_E("connect error: %{public}d", errno);
         return INVALID_TUN_FD;
     }
@@ -191,7 +192,7 @@ int32_t VpnFdChannel::GetVpnInterfaceFd(const std::string &ifName)
     if (isSupportMultiVpn_ && !ifName.empty() &&
         send(sockfd, ifName.c_str(), ifName.length(), 0) < 0) {
         NETMGR_EXT_LOG_E("send ifName error: %{public}d", errno);
-        close(sockfd);
+        fdsan_close_with_tag(sockfd, NETMANAGER_EXT_FDSAN_TAG);
         return INVALID_TUN_FD;
     }
     // LCOV_EXCL_STOP
@@ -201,11 +202,11 @@ int32_t VpnFdChannel::GetVpnInterfaceFd(const std::string &ifName)
 
     // LCOV_EXCL_START
     if (RecvMsgFromUnixServer(sockfd) != NETMANAGER_EXT_SUCCESS) {
-        close(sockfd);
+        fdsan_close_with_tag(sockfd, NETMANAGER_EXT_FDSAN_TAG);
         return INVALID_TUN_FD;
     }
 
-    close(sockfd);
+    fdsan_close_with_tag(sockfd, NETMANAGER_EXT_FDSAN_TAG);
     NETMGR_EXT_LOG_I("receive tun device fd: [%{public}d]", tunFd_.load());
     return tunFd_;
     // LCOV_EXCL_STOP
@@ -215,7 +216,7 @@ void VpnFdChannel::CloseVpnInterfaceFd()
 {
     if (tunFd_ >= 0) {
         NETMGR_EXT_LOG_I("close tunfd[%{public}d] of vpn interface", tunFd_.load());
-        close(tunFd_);
+        fdsan_close_with_tag(tunFd_, 0);
         tunFd_ = INVALID_TUN_FD;
     }
 }

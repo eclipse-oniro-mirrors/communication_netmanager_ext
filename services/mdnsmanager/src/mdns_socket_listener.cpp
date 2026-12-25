@@ -296,9 +296,10 @@ uint32_t MDnsSocketListener::OpenSocketV4(ifaddrs *ifa)
         NETMGR_EXT_LOG_E("mdns_log socket create failed, errno:[%{public}d]", errno);
         return BOOL_VALUE_FALSE;
     }
+    fdsan_exchange_owner_tag(sock, 0, NETMANAGER_EXT_FDSAN_TAG);
     if (InitSocketV4(sock, ifa, MDNS_PORT)) {
         NETMGR_EXT_LOG_E("mdns_log InitSocketV4 failed, errno=[%{public}d]", errno);
-        close(sock);
+        fdsan_close_with_tag(sock, NETMANAGER_EXT_FDSAN_TAG);
         return BOOL_VALUE_FALSE;
     } else {
         socks_.emplace_back(sock);
@@ -328,9 +329,10 @@ uint32_t MDnsSocketListener::OpenSocketV6(ifaddrs *ifa, bool ipv6Support)
         NETMGR_EXT_LOG_E("mdns_log socket create failed, errno:[%{public}d]", errno);
         return BOOL_VALUE_FALSE;
     }
+    fdsan_exchange_owner_tag(sock, 0, NETMANAGER_EXT_FDSAN_TAG);
     if (InitSocketV6(sock, ifa, MDNS_PORT)) {
         NETMGR_EXT_LOG_E("mdns_log InitSocketV6 failed, errno=[%{public}d]", errno);
-        close(sock);
+        fdsan_close_with_tag(sock, NETMANAGER_EXT_FDSAN_TAG);
         return BOOL_VALUE_FALSE;
     } else {
         socks_.emplace_back(sock);
@@ -343,37 +345,55 @@ uint32_t MDnsSocketListener::OpenSocketV6(ifaddrs *ifa, bool ipv6Support)
 }
 // LCOV_EXCL_STOP
 
+void MDnsSocketListener::OpenDefaultSocketV4()
+{
+    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (sock >= 0) {
+        fdsan_exchange_owner_tag(sock, 0, NETMANAGER_EXT_FDSAN_TAG);
+    }
+    if (socks_.size() < MDNS_MAX_SOCKET && InitSocketV4(sock, nullptr, MDNS_PORT)) {
+        if (sock >= 0) {
+            fdsan_close_with_tag(sock, NETMANAGER_EXT_FDSAN_TAG);
+        }
+        NETMGR_EXT_LOG_E("mdns_log OpenSocketForDefault ipv4 failed");
+        std::this_thread::sleep_for(std::chrono::milliseconds(SOCKET_INIT_INTERVAL_MS));
+        return;
+    }
+    socks_.emplace_back(sock);
+}
+
+void MDnsSocketListener::OpenDefaultSocketV6()
+{
+    int sock = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if (sock >= 0) {
+        fdsan_exchange_owner_tag(sock, 0, NETMANAGER_EXT_FDSAN_TAG);
+    }
+    if (socks_.size() < MDNS_MAX_SOCKET && InitSocketV6(sock, nullptr, MDNS_PORT)) {
+        if (sock >= 0) {
+            fdsan_close_with_tag(sock, NETMANAGER_EXT_FDSAN_TAG);
+        }
+        NETMGR_EXT_LOG_E("mdns_log OpenSocketForDefault ipv6 failed");
+        std::this_thread::sleep_for(std::chrono::milliseconds(SOCKET_INIT_INTERVAL_MS));
+        return;
+    }
+    socks_.emplace_back(sock);
+}
+
 void MDnsSocketListener::OpenSocketForDefault(bool ipv6Support)
 {
-    do {
-        if (!ipv6Support) {
-            int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-            if (socks_.size() < MDNS_MAX_SOCKET && InitSocketV4(sock, nullptr, MDNS_PORT)) {
-                close(sock);
-                NETMGR_EXT_LOG_E("mdns_log OpenSocjetForDefault ipv4 failed");
-                std::this_thread::sleep_for(std::chrono::microseconds(SOCKET_INIT_INTERVAL_MS));
-                continue;
-            } else {
-                socks_.emplace_back(sock);
-            }
-        } else {
-            int sock6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
-            if (socks_.size() < MDNS_MAX_SOCKET && InitSocketV6(sock6, nullptr, MDNS_PORT)) {
-                close(sock6);
-                NETMGR_EXT_LOG_E("mdns_log OpenSocjetForDefault ipv6 failed");
-                std::this_thread::sleep_for(std::chrono::milliseconds(SOCKET_INIT_INTERVAL_MS));
-                continue;
-            } else {
-                socks_.emplace_back(sock6);
-            }
-        }
-    } while (false);
+    if (ipv6Support) {
+        OpenDefaultSocketV6();
+    } else {
+        OpenDefaultSocketV4();
+    }
 }
 
 void MDnsSocketListener::CloseAllSocket()
 {
     for (size_t i = 0; i < socks_.size() && i < MDNS_MAX_SOCKET; ++i) {
-        close(socks_[i]);
+        if (socks_[i] >= 0) {
+            fdsan_close_with_tag(socks_[i], NETMANAGER_EXT_FDSAN_TAG);
+        }
     }
     socks_.clear();
     iface_.clear();
