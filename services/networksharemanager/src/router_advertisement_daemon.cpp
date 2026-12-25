@@ -150,24 +150,25 @@ bool RouterAdvertisementDaemon::CreateRASocket()
         NETMGR_EXT_LOG_E("CreateRASocket fail, errno[%{public}d]", errno);
         return false;
     }
+    fdsan_exchange_owner_tag(socket_, 0, NETMANAGER_EXT_FDSAN_TAG);
     timeval timeout = {};
     timeout.tv_sec = RECV_RS_TIMEOUT;
     if (setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0) {
         NETMGR_EXT_LOG_E("CreateRASocket setsockopt SO_RCVTIMEO fail");
-        close(socket_);
+        fdsan_close_with_tag(socket_, NETMANAGER_EXT_FDSAN_TAG);
         socket_ = -1;
         return false;
     }
     ifreq ifr = {};
     if (strncpy_s(ifr.ifr_name, IFNAMSIZ - 1, raParams_->name_.c_str(), raParams_->name_.size()) != EOK) {
         NETMGR_EXT_LOG_E("CreateRASocket strncopy fail");
-        close(socket_);
+        fdsan_close_with_tag(socket_, NETMANAGER_EXT_FDSAN_TAG);
         socket_ = -1;
         return false;
     }
     if (setsockopt(socket_, SOL_SOCKET, SO_BINDTODEVICE, (void *)&ifr, sizeof(ifr)) < 0) {
         NETMGR_EXT_LOG_E("CreateRASocket setsockopt SO_BINDTODEVICE fail");
-        close(socket_);
+        fdsan_close_with_tag(socket_, NETMANAGER_EXT_FDSAN_TAG);
         socket_ = -1;
         return false;
     }
@@ -184,8 +185,8 @@ bool RouterAdvertisementDaemon::CreateRASocket()
 void RouterAdvertisementDaemon::CloseRaSocket()
 {
     NETMGR_EXT_LOG_I("CloseRaSocket Start");
-    if (socket_ > 0) {
-        close(socket_);
+    if (socket_ >= 0) {
+        fdsan_close_with_tag(socket_, NETMANAGER_EXT_FDSAN_TAG);
     }
     socket_ = -1;
 }

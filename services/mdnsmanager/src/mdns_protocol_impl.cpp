@@ -244,11 +244,12 @@ bool MDnsProtocolImpl::IsConnectivity(const std::string &ip, int32_t port)
         NETMGR_EXT_LOG_E("create socket error: %{public}d", errno);
         return false;
     }
+    fdsan_exchange_owner_tag(sockfd, 0, NETMANAGER_EXT_FDSAN_TAG);
 
     struct sockaddr_in serverAddr;
     if (memset_s(&serverAddr, sizeof(serverAddr), 0, sizeof(serverAddr)) != EOK) {
         NETMGR_EXT_LOG_E("memset_s serverAddr failed!");
-        close(sockfd);
+        fdsan_close_with_tag(sockfd, NETMANAGER_EXT_FDSAN_TAG);
         return false;
     }
 
@@ -257,11 +258,11 @@ bool MDnsProtocolImpl::IsConnectivity(const std::string &ip, int32_t port)
     serverAddr.sin_port = htons(port);
     if (ConnectControl(sockfd, (struct sockaddr*)&serverAddr) != NETMANAGER_EXT_SUCCESS) {
         NETMGR_EXT_LOG_I("connect error: %{public}d", errno);
-        close(sockfd);
+        fdsan_close_with_tag(sockfd, NETMANAGER_EXT_FDSAN_TAG);
         return false;
     }
 
-    close(sockfd);
+    fdsan_close_with_tag(sockfd, NETMANAGER_EXT_FDSAN_TAG);
     return true;
 }
 
