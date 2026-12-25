@@ -156,6 +156,11 @@ const uint8_t *MDnsPayloadParser::ParseQuestion(const uint8_t *begin, const MDns
         questions.pop_back();
         return begin;
     }
+    if (questions.back().name.empty()) {
+        errorFlags_ |= PARSE_ERROR_BAD_STR;
+        questions.pop_back();
+        return begin;
+    }
 
     const uint8_t *end = payload.data() + payload.size();
     if (static_cast<ssize_t>(end - begin) < static_cast<ssize_t>(sizeof(uint16_t) + sizeof(uint16_t))) {

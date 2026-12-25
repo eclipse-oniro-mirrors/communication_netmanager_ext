@@ -38,8 +38,11 @@ public:
 
     void RestartMDnsProtocolImpl();
 
-    int32_t RegisterService(const MDnsServiceInfo &serviceInfo, const sptr<IRegistrationCallback> &cb);
+    int32_t RegisterService(const MDnsServiceInfo &serviceInfo, const sptr<IRegistrationCallback> &cb,
+        bool notify = true);
     int32_t UnRegisterService(const sptr<IRegistrationCallback> &cb);
+    void NotifyRegisterResult(const MDnsServiceInfo &serviceInfo, const sptr<IRegistrationCallback> &cb,
+        int32_t err);
 
     int32_t StartDiscoverService(const std::string &serviceType, const sptr<IDiscoveryCallback> &cb);
     int32_t StopDiscoverService(const sptr<IDiscoveryCallback> &cb);

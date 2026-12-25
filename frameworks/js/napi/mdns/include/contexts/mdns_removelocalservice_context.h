@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #include "mdns_callback_observer.h"
 #include "mdns_service_info.h"
@@ -28,13 +29,20 @@ public:
     DISALLOW_COPY_AND_MOVE(MDnsRemoveLocalServiceContext);
     MDnsRemoveLocalServiceContext() = delete;
     explicit MDnsRemoveLocalServiceContext(napi_env env, std::shared_ptr<EventManager>& manager);
+    ~MDnsRemoveLocalServiceContext() override;
 
     void ParseParams(napi_value *params, size_t paramsCount);
     sptr<IRegistrationCallback> GetObserver();
+    const std::string &GetRegisterKey() const
+    {
+        return registerKey_;
+    }
+    void EraseRegisterCallback();
 
 private:
     bool CheckParamsType(napi_value *params, size_t paramsCount);
     sptr<IRegistrationCallback> regObserver_;
+    std::string registerKey_;
 };
 } // namespace OHOS::NetManagerStandard
 #endif /* NETMANAGER_BASE_REMOVELOCALSERVICE_CONTEXT_H */

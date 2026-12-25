@@ -41,6 +41,14 @@
 | `setVpnPidMap_` 并发写竞态 | `networkvpn_service.cpp` | 4e24608 |
 | SA 重启后 VPN 客户端收不到事件 | `frameworks/native/netvpnclient/src/networkvpn_client.cpp`（`OnAddSystemAbility:167`） | 124a016 |
 | mDNS discovery 回调无上限累积/SA 无法空闲卸载（GC 不注销、直连 IPC 刷注册） | `services/mdnsmanager/src/mdns_service.cpp`（(uid,type) 覆盖+配额）、`frameworks/native/mdnsclient/src/mdns_client.cpp`（统一代理）、`frameworks/js/napi/mdns/src/mdns_module.cpp`（finalizer 补注销） | DTS2026121027981 |
+| mDNS register 失败仍保留远端回调/重复注册内存耗尽/无法空闲卸载 | `services/mdnsmanager/src/mdns_service.cpp`（(uid,service) 归属+配额+失败不挂 deathRecipient）、`mdns_protocol_impl.cpp`（Announce 失败回滚）、`frameworks/js/napi/mdns/src/contexts/mdns_addlocalservice_context.cpp` | DTS2026120144433 |
+| mDNS 注册失败遗留不可删记录/观察者 key 非单射共享回调 | `services/mdnsmanager/src/mdns_manager.cpp`（registerMap_ 回调唯一性）、`mdns_protocol_impl.cpp`（Announce 回滚）、`frameworks/js/napi/mdns/src/contexts/mdns_addlocalservice_context.cpp`（长度前缀 key） | DTS2026120360935 / DTS2026120360936 / DTS2026120360938 |
+| mDNS 同类型多客户端发现互相清除 | `mdns_manager.cpp`（按回调 Stop/Erase）、`mdns_protocol_impl.cpp`（typeCallbacks_ 多订阅者共享任务） | DTS2026120360989 |
+| mDNS 同链路响应任意记录名扩张 cacheMap_ | `mdns_protocol_impl.cpp`（ProcessAnswerRecordInternal 准入+容量/TTL/TXT 上限） | DTS2026120360990 |
+| mDNS 空 QNAME 全匹配放大/响应无上限 | `mdns_packet_parser.cpp`（拒绝空 QNAME）、`mdns_protocol_impl.cpp`（精确匹配+响应记录/字节上限） | DTS2026120360992 |
+| mDNS fuzz 卡死/`AddTask` 长时间无进展 | `mdns_socket_listener.cpp`（ctrlPair 非阻塞 + TriggerRefresh 非阻塞写）、`mdns_protocol_impl.cpp`（Register 入口启动 listener） | MDnsClientFuzzTest 卡死 |
+| mDNS 发现 serviceFound 超时/Start 后 Stop 报 2204002/后续发现收不到事件 | `frameworks/native/mdnsclient/src/mdns_client.cpp`（STARTING/ACTIVE/STOPPING + cv 串行、IPC 锁外、dispatcher 队列 drain/缓存回放） | NetworkManagerMdnsTest OnServiceFound0100 |
+| mDNS 锁内回调/IPC 死锁、缓存/任务队列资源放大 | `frameworks/native/mdnsclient/src/mdns_client.cpp`（锁外 IPC/回放）、`services/mdnsmanager/src/mdns_protocol_impl.cpp`（锁外 RunTaskQueue、TTL/容量/字节/Resolve 配额、响应估算、callback 可用性过滤） | review 第二轮 P0/P1 |
 
 ## 3. 按 SA 路由（服务类与 profile 实位）
 

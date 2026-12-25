@@ -89,6 +89,10 @@ int32_t MDnsClientResume::SaveRegisterService(const MDnsServiceInfo &serviceInfo
 {
     NETMGR_EXT_LOG_D("registerMap_.emplace......");
     std::lock_guard<std::recursive_mutex> guard(registerMutex_);
+    if (registerMap_.find(cb) == registerMap_.end() && registerMap_.size() >= MDNS_MAX_REGISTER_SERVICES_PER_UID) {
+        NETMGR_EXT_LOG_E("registerMap_ size reached limit, skip saving");
+        return 0;
+    }
     registerMap_.emplace(cb, serviceInfo);
     NETMGR_EXT_LOG_D("registerMap_.emplace......[ok]");
     return 0;

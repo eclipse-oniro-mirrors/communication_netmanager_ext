@@ -22,6 +22,7 @@
 
 namespace OHOS::NetManagerStandard {
 std::map<std::string, sptr<IRegistrationCallback>> MDnsAddLocalServiceContext::registerCallbackMap_;
+std::map<std::string, const void *> MDnsAddLocalServiceContext::removingCallbackKeys_;
 std::mutex MDnsAddLocalServiceContext::registerCallbackMutex_;
 
 MDnsAddLocalServiceContext::MDnsAddLocalServiceContext(napi_env env, std::shared_ptr<EventManager>& manager)
@@ -40,7 +41,7 @@ void MDnsAddLocalServiceContext::ParseParams(napi_value *params, size_t paramsCo
     std::string bundleName = GetContextIdString(GetEnv(), params[ARG_NUM_0]);
     // LCOV_EXCL_START
     if (bundleName.empty()) {
-        /* empty bundle name makes the observer key collide across different callers */
+        /* reject invalid context without a bundle name */
         NETMANAGER_EXT_LOGE("bundle name in context is empty");
         SetNeedThrowException(true);
         SetErrorCode(NET_MDNS_ERR_ILLEGAL_ARGUMENT);
@@ -48,21 +49,26 @@ void MDnsAddLocalServiceContext::ParseParams(napi_value *params, size_t paramsCo
     }
     // LCOV_EXCL_STOP
     ParseServiceInfo(GetEnv(), params[ARG_NUM_1]);
-    std::string key = bundleName + MDNS_HOSTPORT_SPLITER_STR + GetServiceInfo().name + MDNS_DOMAIN_SPLITER_STR +
-                      GetServiceInfo().type;
+    std::string key = MakeObserverKey(bundleName, GetServiceInfo().name, GetServiceInfo().type);
+    registerKey_ = key;
 
     std::lock_guard<std::mutex> lock(registerCallbackMutex_);
-    auto observer = registerCallbackMap_[key];
-    if (observer == nullptr) {
+    auto iter = registerCallbackMap_.find(key);
+    bool pendingRemove = removingCallbackKeys_.count(key) != 0;
+    if (iter == registerCallbackMap_.end() || iter->second == nullptr || pendingRemove) {
         regObserver_ = new (std::nothrow) MDnsRegistrationObserver();
         if (regObserver_ == nullptr) {
             NETMANAGER_EXT_LOGE("new MDnsRegistrationObserver failed");
             SetParseOK(false);
             return;
         }
+        // If a removal for the old observer is still in flight, replace the map entry with a fresh observer;
+        // the remove completion compares pointers and will not erase this new entry.
         registerCallbackMap_[key] = regObserver_;
+        removingCallbackKeys_.erase(key);
+        createdObserver_ = true;
     } else {
-        regObserver_ = observer;
+        regObserver_ = iter->second;
     }
 
     if (paramsCount == PARAM_OPTIONS_AND_CALLBACK) {
@@ -76,6 +82,68 @@ void MDnsAddLocalServiceContext::ParseParams(napi_value *params, size_t paramsCo
 sptr<IRegistrationCallback> MDnsAddLocalServiceContext::GetObserver() const
 {
     return regObserver_;
+}
+
+const void *MDnsAddLocalServiceContext::GetObserverIdentity(const sptr<IRegistrationCallback> &observer)
+{
+    if (observer == nullptr || observer->AsObject() == nullptr) {
+        return nullptr;
+    }
+    return observer->AsObject().GetRefPtr();
+}
+
+std::string MDnsAddLocalServiceContext::MakeObserverKey(const std::string &bundleName, const std::string &name,
+    const std::string &type)
+{
+    return std::to_string(bundleName.size()) + MDNS_HOSTPORT_SPLITER_STR + bundleName +
+        MDNS_HOSTPORT_SPLITER_STR + std::to_string(name.size()) + MDNS_HOSTPORT_SPLITER_STR + name +
+        MDNS_HOSTPORT_SPLITER_STR + std::to_string(type.size()) + MDNS_HOSTPORT_SPLITER_STR + type;
+}
+
+void MDnsAddLocalServiceContext::EraseRegisterCallback()
+{
+    if (!createdObserver_ || registerKey_.empty()) {
+        return;
+    }
+    EraseRegisterCallback(registerKey_, regObserver_);
+}
+
+void MDnsAddLocalServiceContext::EraseRegisterCallback(const std::string &key,
+    const sptr<IRegistrationCallback> &observer)
+{
+    if (key.empty() || observer == nullptr || observer->AsObject() == nullptr) {
+        return;
+    }
+    const void *identity = GetObserverIdentity(observer);
+    if (identity == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(registerCallbackMutex_);
+    auto iter = registerCallbackMap_.find(key);
+    if (iter != registerCallbackMap_.end() && GetObserverIdentity(iter->second) == identity) {
+        registerCallbackMap_.erase(iter);
+    }
+    auto removing = removingCallbackKeys_.find(key);
+    if (removing != removingCallbackKeys_.end() && removing->second == identity) {
+        removingCallbackKeys_.erase(removing);
+    }
+}
+
+void MDnsAddLocalServiceContext::CancelRemoveRegisterCallback(const std::string &key,
+    const sptr<IRegistrationCallback> &observer)
+{
+    if (key.empty()) {
+        return;
+    }
+    const void *identity = GetObserverIdentity(observer);
+    if (identity == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(registerCallbackMutex_);
+    auto removing = removingCallbackKeys_.find(key);
+    if (removing != removingCallbackKeys_.end() && removing->second == identity) {
+        removingCallbackKeys_.erase(removing);
+    }
 }
 
 bool MDnsAddLocalServiceContext::CheckParamsType(napi_value *params, size_t paramsCount)
