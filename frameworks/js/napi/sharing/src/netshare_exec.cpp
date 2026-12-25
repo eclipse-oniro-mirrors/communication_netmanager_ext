@@ -181,8 +181,12 @@ bool NetShareExec::ExecGetSharingAddress(GetSharingAddressContext *context)
     std::vector<INetAddr> addresses;
     int32_t result = DelayedSingleton<NetworkShareClient>::GetInstance()->GetSharingAddress(ifaceType, addresses);
     if (result != NETMANAGER_EXT_SUCCESS) {
-        context->SetErrorCode(result);
-        NETMANAGER_EXT_LOGE("ExecGetSharingAddress error, errorCode: %{public}d", result);
+        int32_t errorCode = result;
+        if (errorCode == NETMANAGER_EXT_ERR_READ_REPLY_FAIL) {
+            errorCode = NETMANAGER_EXT_ERR_OPERATION_FAILED;
+        }
+        context->SetErrorCode(errorCode);
+        NETMANAGER_EXT_LOGE("ExecGetSharingAddress failed to get sharing address, errorCode: %{public}d", errorCode);
         return false;
     }
     context->SetAddresses(addresses);

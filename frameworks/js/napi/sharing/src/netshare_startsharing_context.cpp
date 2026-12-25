@@ -92,7 +92,9 @@ void GetSharingAddressContext::ParseParams(napi_value *params, size_t paramsCoun
 {
     if (params == nullptr || paramsCount != PARAM_JUST_OPTIONS ||
         NapiUtils::GetValueType(GetEnv(), params[ARG_INDEX_0]) != napi_number) {
-        NETMANAGER_EXT_LOGE("GetSharingAddress check params type failed");
+        NETMANAGER_EXT_LOGE("GetSharingAddress check params failed, params is null or count %{public}zu is not 1 "
+                            "or type is not number, errorCode: %{public}d",
+            paramsCount, NETMANAGER_EXT_ERR_INVALID_PARAMETER);
         SetErrorCode(NETMANAGER_EXT_ERR_INVALID_PARAMETER);
         SetParseOK(false);
         return;

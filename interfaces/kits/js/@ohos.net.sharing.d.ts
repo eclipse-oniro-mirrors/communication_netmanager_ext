@@ -305,7 +305,7 @@ declare namespace sharing {
    * @returns { Promise<Array<NetAddress>> } Promise used to return all IP addresses.
    * @throws { BusinessError } 201 - Permission denied.
    * @throws { BusinessError } 2200001 - Invalid parameter value.
-   * @throws { BusinessError } 2200002 - Failed to connect to the service.
+   * @throws { BusinessError } 2200002 - Operation failed. Cannot connect to service.
    * @throws { BusinessError } 2200003 - System internal error.
    * @syscap SystemCapability.Communication.NetManager.NetSharing
    * @stagemodelonly
