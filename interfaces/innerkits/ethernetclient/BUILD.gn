@@ -59,6 +59,7 @@ ohos_static_library("ethernet_parcel") {
 
   sources = [
     "$ETHERNETMANAGER_INNERKITS_SOURCE_DIR/src/configuration_parcel_ipc.cpp",
+    "$ETHERNETMANAGER_INNERKITS_SOURCE_DIR/src/ethernet_iface_config.cpp",
     "$ETHERNETMANAGER_INNERKITS_SOURCE_DIR/src/interface_configuration.cpp",
     "$ETHERNETMANAGER_INNERKITS_SOURCE_DIR/src/mac_address_info.cpp",
     "$ETHERNETMANAGER_INNERKITS_SOURCE_DIR/src/eap_data.cpp",

@@ -73,6 +73,8 @@ public:
     int32_t GetMacAddress(std::vector<MacAddressInfo> &macAddrList) override;
     int32_t SetIfaceConfig(const std::string &iface, const sptr<InterfaceConfiguration> &ic) override;
     int32_t GetIfaceConfig(const std::string &iface, sptr<InterfaceConfiguration> &ifaceConfig) override;
+    int32_t GetEthernetIfaceConfig(const std::string &iface,
+        sptr<EthernetIfaceConfig> &ifaceConfig) override;
     int32_t IsIfaceActive(const std::string &iface, int32_t &activeStatus) override;
     int32_t GetAllActiveIfaces(std::vector<std::string> &activeIfaces) override;
 #ifdef FEATURE_GET_IFACE_SUPPLIER_ID

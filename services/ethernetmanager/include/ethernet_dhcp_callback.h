@@ -33,6 +33,8 @@ public:
         std::string dns1;
         std::string dns2;
         std::string randIpv6Addr;
+        std::string dhcpServerIP;
+        uint32_t leaseDuration = 0;
     };
 
 public:

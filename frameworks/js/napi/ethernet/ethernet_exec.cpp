@@ -24,6 +24,7 @@
 #include "ethernet_client.h"
 #include "napi_utils.h"
 #include "net_manager_constants.h"
+#include "netmanager_base_common_utils.h"
 #include "netmanager_ext_log.h"
 
 namespace OHOS {
@@ -31,6 +32,7 @@ namespace NetManagerStandard {
 namespace EthernetExec {
 namespace {
 constexpr const char *MODE = "mode";
+constexpr const char *MODE_IPV6 = "modeIpv6";
 constexpr const char *IP_ADDR = "ipAddr";
 constexpr const char *ROUTE = "route";
 constexpr const char *NET_MASK = "netMask";
@@ -51,6 +53,13 @@ constexpr const char *SUPPLIER_NAME = "supplierName";
 constexpr const char *SUPPLIER_ID = "supplierId";
 constexpr const char *PRODUCT_NAME = "productName";
 constexpr const char *MAX_RATE = "maximumRate";
+constexpr const char *ADDRESS = "address";
+constexpr const char *FAMILY = "family";
+constexpr const char *IPV4_INFO = "ipv4Info";
+constexpr const char *IPV6_INFO = "ipv6Info";
+constexpr const char *IP_ADDRESSES = "ipAddresses";
+constexpr const char *DHCP_SERVER_IP = "dhcpServerIP";
+constexpr const char *LEASE_DURATION = "leaseDuration";
 
 std::string AccumulateNetAddress(const std::vector<INetAddr> &netAddrList)
 {
@@ -58,6 +67,43 @@ std::string AccumulateNetAddress(const std::vector<INetAddr> &netAddrList)
         netAddrList.begin(), netAddrList.end(), std::string(), [](const std::string &addr, const INetAddr &iter) {
             return addr.empty() ? (addr + iter.address_) : (addr + DEFAULT_SEPARATOR + iter.address_);
         });
+}
+
+napi_value CreateNetAddress(napi_env env, const INetAddr &addr)
+{
+    napi_value netAddress = NapiUtils::CreateObject(env);
+    NapiUtils::SetStringPropertyUtf8(env, netAddress, ADDRESS, addr.address_);
+    int32_t family = INetAddr::IpType::IPV4;
+    if (addr.family_ == INetAddr::IpType::IPV6 || addr.family_ == AF_INET6 ||
+        CommonUtils::GetAddrFamily(addr.address_) == AF_INET6) {
+        family = INetAddr::IpType::IPV6;
+    }
+    NapiUtils::SetInt32Property(env, netAddress, FAMILY, family);
+    NapiUtils::SetInt32Property(env, netAddress, PORT, static_cast<int32_t>(addr.port_));
+    return netAddress;
+}
+
+napi_value CreateNetAddressList(napi_env env, const std::vector<INetAddr> &list)
+{
+    napi_value array = NapiUtils::CreateArray(env, list.size());
+    uint32_t index = 0;
+    for (const auto &addr : list) {
+        NapiUtils::SetArrayElement(env, array, index++, CreateNetAddress(env, addr));
+    }
+    return array;
+}
+
+napi_value CreateIpInfo(napi_env env, const IpInfo &info)
+{
+    napi_value ipInfo = NapiUtils::CreateObject(env);
+    NapiUtils::SetInt32Property(env, ipInfo, MODE, static_cast<int32_t>(info.mode_));
+    NapiUtils::SetNamedProperty(env, ipInfo, IP_ADDRESSES, CreateNetAddressList(env, info.ipAddrList_));
+    NapiUtils::SetNamedProperty(env, ipInfo, GATEWAY, CreateNetAddressList(env, info.gatewayList_));
+    NapiUtils::SetNamedProperty(env, ipInfo, NET_MASK, CreateNetAddressList(env, info.netMaskList_));
+    NapiUtils::SetNamedProperty(env, ipInfo, DNS_SERVERS, CreateNetAddressList(env, info.dnsServers_));
+    NapiUtils::SetNamedProperty(env, ipInfo, DHCP_SERVER_IP, CreateNetAddress(env, info.dhcpServerIP_));
+    NapiUtils::SetInt32Property(env, ipInfo, LEASE_DURATION, info.leaseDuration_);
+    return ipInfo;
 }
 } // namespace
 
@@ -143,6 +189,11 @@ napi_value GetIfaceConfigCallback(GetIfaceConfigContext *context)
 {
     napi_value interfaceConfiguration = NapiUtils::CreateObject(context->GetEnv());
     NapiUtils::SetInt32Property(context->GetEnv(), interfaceConfiguration, MODE, context->config_->mode_);
+    int32_t modeIpv6 = static_cast<int32_t>(context->config_->modeIpv6_);
+    if (modeIpv6 < static_cast<int32_t>(STATIC) || modeIpv6 > static_cast<int32_t>(LAN_DHCP)) {
+        modeIpv6 = static_cast<int32_t>(context->config_->mode_);
+    }
+    NapiUtils::SetInt32Property(context->GetEnv(), interfaceConfiguration, MODE_IPV6, modeIpv6);
 
     std::string ipAddresses = AccumulateNetAddress(context->config_->ipStatic_.ipAddrList_);
     NapiUtils::SetStringPropertyUtf8(context->GetEnv(), interfaceConfiguration, IP_ADDR, ipAddresses);
@@ -182,6 +233,37 @@ napi_value GetIfaceConfigCallback(GetIfaceConfigContext *context)
         NapiUtils::SetNamedProperty(context->GetEnv(), interfaceConfiguration, HTTP_PROXY, httpProxy);
     }
     return interfaceConfiguration;
+}
+
+bool ExecGetEthernetIfaceConfig(GetEthernetIfaceConfigContext *context)
+{
+    if (context == nullptr) {
+        return false;
+    }
+    int32_t result = DelayedSingleton<EthernetClient>::GetInstance()->GetEthernetIfaceConfig(
+        context->iface_, context->config_);
+    if (result != NETMANAGER_EXT_SUCCESS || context->config_ == nullptr) {
+        int32_t errorCode = (result != NETMANAGER_EXT_SUCCESS) ? result : NETMANAGER_EXT_ERR_INTERNAL;
+        NETMANAGER_EXT_LOGE("ExecGetEthernetIfaceConfig error, errorCode: %{public}d", errorCode);
+        context->SetErrorCode(errorCode);
+        return false;
+    }
+    return true;
+}
+
+napi_value GetEthernetIfaceConfigCallback(GetEthernetIfaceConfigContext *context)
+{
+    if (context == nullptr || context->config_ == nullptr) {
+        NETMANAGER_EXT_LOGE("GetEthernetIfaceConfigCallback context or config is nullptr");
+        return nullptr;
+    }
+    napi_value config = NapiUtils::CreateObject(context->GetEnv());
+    NapiUtils::SetStringPropertyUtf8(context->GetEnv(), config, IFACE, context->config_->iface_);
+    NapiUtils::SetNamedProperty(context->GetEnv(), config, IPV4_INFO,
+        CreateIpInfo(context->GetEnv(), context->config_->ipv4Info_));
+    NapiUtils::SetNamedProperty(context->GetEnv(), config, IPV6_INFO,
+        CreateIpInfo(context->GetEnv(), context->config_->ipv6Info_));
+    return config;
 }
 
 bool ExecSetIfaceConfig(SetIfaceConfigContext *context)

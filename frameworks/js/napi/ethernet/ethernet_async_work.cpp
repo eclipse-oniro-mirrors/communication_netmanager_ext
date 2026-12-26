@@ -19,6 +19,7 @@
 #include "ethernet_exec.h"
 #include "get_all_active_ifaces_context.h"
 #include "get_device_infomation.h"
+#include "get_ethernet_iface_config_context.h"
 #include "get_mac_address_context.h"
 #include "get_iface_config_context.h"
 #include "is_iface_active_context.h"
@@ -49,6 +50,17 @@ void ExecGetIfaceConfig(napi_env env, void *data)
 void GetIfaceConfigCallback(napi_env env, napi_status status, void *data)
 {
     BaseAsyncWork::AsyncWorkCallback<GetIfaceConfigContext, EthernetExec::GetIfaceConfigCallback>(env, status, data);
+}
+
+void ExecGetEthernetIfaceConfig(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<GetEthernetIfaceConfigContext, EthernetExec::ExecGetEthernetIfaceConfig>(env, data);
+}
+
+void GetEthernetIfaceConfigCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<GetEthernetIfaceConfigContext, EthernetExec::GetEthernetIfaceConfigCallback>(
+        env, status, data);
 }
 
 void ExecSetIfaceConfig(napi_env env, void *data)

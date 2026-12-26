@@ -283,6 +283,17 @@ HWTEST_F(EtherNetServiceTest, GetIfaceConfigTest001, TestSize.Level1)
     EXPECT_EQ(ret, NETMANAGER_EXT_ERR_PERMISSION_DENIED);
 }
 
+HWTEST_F(EtherNetServiceTest, GetIfaceConfigSystemCallerCheckTest001, TestSize.Level1)
+{
+    SetMockCheckPermissionResult(true);
+    SetMockIsSystemCallerResult(false);
+    EthernetService ethernetService;
+    std::string iface = DEV_NAME;
+    sptr<InterfaceConfiguration> ifaceConfig = GetIfaceConfig();
+    int32_t ret = ethernetService.GetIfaceConfig(iface, ifaceConfig);
+    EXPECT_EQ(ret, NETMANAGER_EXT_ERR_NOT_SYSTEM_CALL);
+}
+
 HWTEST_F(EtherNetServiceTest, IsIfaceActiveTest001, TestSize.Level1)
 {
     EthernetService ethernetService;

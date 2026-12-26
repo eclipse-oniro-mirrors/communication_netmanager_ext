@@ -27,20 +27,26 @@ declare namespace ethernet {
   type HttpProxy = connection.HttpProxy;
 
   /**
+   * Defines network address information.
+   * @syscap SystemCapability.Communication.NetManager.Ethernet
+   * @since 26.1.0 dynamic&static
+   */
+  type NetAddress = connection.NetAddress;
+
+  /**
    * Get the specified network interface information.
    * @permission ohos.permission.GET_NETWORK_INFO
    * @param { string } iface Indicates the network interface name.
    * @param { AsyncCallback<InterfaceConfiguration> } callback - the callback of getIfaceConfig.
    * @throws { BusinessError } 201 - Permission denied.
-   * @throws { BusinessError } 202 - Non-system applications use system APIs.[since 9 - 26.0.1]
+   * @throws { BusinessError } 202 - Non-system applications use system APIs.
    * @throws { BusinessError } 401 - Parameter error.
    * @throws { BusinessError } 2200001 - Invalid parameter value.
    * @throws { BusinessError } 2200002 - Operation failed. Cannot connect to service.
    * @throws { BusinessError } 2200003 - System internal error.
    * @throws { BusinessError } 2201005 - Device information does not exist.
    * @syscap SystemCapability.Communication.NetManager.Ethernet
-   * @systemapi [since 9 - 26.0.1]
-   * @publicapi [since 26.1.0]
+   * @systemapi Hide this for inner system use.
    * @since 9 dynamic
    * @since 26.0.1 static
    */
@@ -52,15 +58,14 @@ declare namespace ethernet {
    * @param { string } iface Indicates the network interface name.
    * @returns { Promise<InterfaceConfiguration> } the promise returned by the function.
    * @throws { BusinessError } 201 - Permission denied.
-   * @throws { BusinessError } 202 - Non-system applications use system APIs.[since 9 - 26.0.1]
+   * @throws { BusinessError } 202 - Non-system applications use system APIs.
    * @throws { BusinessError } 401 - Parameter error.
    * @throws { BusinessError } 2200001 - Invalid parameter value.
    * @throws { BusinessError } 2200002 - Operation failed. Cannot connect to service.
    * @throws { BusinessError } 2200003 - System internal error.
    * @throws { BusinessError } 2201005 - Device information does not exist.
    * @syscap SystemCapability.Communication.NetManager.Ethernet
-   * @systemapi [since 9 - 26.0.1]
-   * @publicapi [since 26.1.0]
+   * @systemapi Hide this for inner system use.
    * @since 9 dynamic
    * @since 26.0.1 static
    */
@@ -326,6 +331,15 @@ declare namespace ethernet {
      * @since 26.0.1 static
      */
     httpProxy?: HttpProxy;
+
+    /**
+     * IPv6 configuration mode. Inherits the mode field when not set.
+     * @type {?IPSetMode}
+     * @syscap SystemCapability.Communication.NetManager.Ethernet
+     * @systemapi Hide this for inner system use.
+     * @since 26.1.0 dynamic&static
+     */
+    modeIpv6?: IPSetMode;
   }
 
   /**
@@ -478,6 +492,134 @@ declare namespace ethernet {
      */
     EXTERNAL = 1
   }
+
+  /**
+   * Defines the IP configuration of a single address family (IPv4 or IPv6).
+   * @syscap SystemCapability.Communication.NetManager.Ethernet
+   * @since 26.1.0 dynamic&static
+   */
+  export interface IpInfo {
+    /**
+     * Configuration mode of the current address family.
+     * @type {IPSetMode}
+     * @syscap SystemCapability.Communication.NetManager.Ethernet
+     * @since 26.1.0 dynamic&static
+     */
+    mode: IPSetMode;
+
+    /**
+     * IP address list.
+     * @type {Array<NetAddress>}
+     * @syscap SystemCapability.Communication.NetManager.Ethernet
+     * @since 26.1.0 dynamic&static
+     */
+    ipAddresses: Array<NetAddress>;
+
+    /**
+     * Gateway address list.
+     * @type {Array<NetAddress>}
+     * @syscap SystemCapability.Communication.NetManager.Ethernet
+     * @since 26.1.0 dynamic&static
+     */
+    gateway: Array<NetAddress>;
+
+    /**
+     * Subnet mask list.
+     * @type {Array<NetAddress>}
+     * @syscap SystemCapability.Communication.NetManager.Ethernet
+     * @since 26.1.0 dynamic&static
+     */
+    netMask: Array<NetAddress>;
+
+    /**
+     * DNS server address list.
+     * @type {Array<NetAddress>}
+     * @syscap SystemCapability.Communication.NetManager.Ethernet
+     * @since 26.1.0 dynamic&static
+     */
+    dnsServers: Array<NetAddress>;
+
+    /**
+     * DHCP server address.
+     * @type {NetAddress}
+     * @syscap SystemCapability.Communication.NetManager.Ethernet
+     * @since 26.1.0 dynamic&static
+     */
+    dhcpServerIP: NetAddress;
+
+    /**
+     * DHCP lease duration, in seconds.
+     * @type {number}
+     * @syscap SystemCapability.Communication.NetManager.Ethernet
+     * @since 26.1.0 dynamic&static
+     */
+    leaseDuration: int;
+  }
+
+  /**
+   * Defines Ethernet interface configuration information.
+   * @syscap SystemCapability.Communication.NetManager.Ethernet
+   * @since 26.1.0 dynamic&static
+   */
+  export interface EthernetIfaceConfig {
+    /**
+     * Ethernet interface name.
+     * @type {string}
+     * @syscap SystemCapability.Communication.NetManager.Ethernet
+     * @since 26.1.0 dynamic&static
+     */
+    iface: string;
+
+    /**
+     * IPv4 configuration information.
+     * @type {IpInfo}
+     * @syscap SystemCapability.Communication.NetManager.Ethernet
+     * @since 26.1.0 dynamic&static
+     */
+    ipv4Info: IpInfo;
+
+    /**
+     * IPv6 configuration information.
+     * @type {IpInfo}
+     * @syscap SystemCapability.Communication.NetManager.Ethernet
+     * @since 26.1.0 dynamic&static
+     */
+    ipv6Info: IpInfo;
+  }
+
+  /**
+   * Obtains the IPv4/IPv6 configuration of the specified Ethernet interface.
+   * @permission ohos.permission.GET_NETWORK_INFO
+   * @param { string } iface - Ethernet NIC name.
+   * @param { AsyncCallback<EthernetIfaceConfig> } callback - Callback used to return the result.
+   * @throws { BusinessError } 201 - Permission denied.
+   * @throws { BusinessError } 401 - Parameter error.
+   * @throws { BusinessError } 2200001 - Invalid parameter value.
+   * @throws { BusinessError } 2200002 - Failed to connect to the service.
+   * @throws { BusinessError } 2200003 - System internal error.
+   * @throws { BusinessError } 2201005 - Device information does not exist.
+   * @syscap SystemCapability.Communication.NetManager.Ethernet
+   * @stagemodelonly
+   * @since 26.1.0 dynamic&static
+   */
+  function getEthernetIfaceConfig(iface: string, callback: AsyncCallback<EthernetIfaceConfig>): void;
+
+  /**
+   * Obtains the IPv4/IPv6 configuration of the specified Ethernet interface.
+   * @permission ohos.permission.GET_NETWORK_INFO
+   * @param { string } iface - Ethernet NIC name.
+   * @returns { Promise<EthernetIfaceConfig> } Promise used to return the result.
+   * @throws { BusinessError } 201 - Permission denied.
+   * @throws { BusinessError } 401 - Parameter error.
+   * @throws { BusinessError } 2200001 - Invalid parameter value.
+   * @throws { BusinessError } 2200002 - Failed to connect to the service.
+   * @throws { BusinessError } 2200003 - System internal error.
+   * @throws { BusinessError } 2201005 - Device information does not exist.
+   * @syscap SystemCapability.Communication.NetManager.Ethernet
+   * @stagemodelonly
+   * @since 26.1.0 dynamic&static
+   */
+  function getEthernetIfaceConfig(iface: string): Promise<EthernetIfaceConfig>;
 }
 
 export default ethernet;

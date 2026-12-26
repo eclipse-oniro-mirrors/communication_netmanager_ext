@@ -28,6 +28,7 @@ ani_rs::ani_constructor! {
         "isIfaceActiveNative": ethernet::is_iface_active,
         "getIfaceConfigNative": ethernet::get_iface_config,
         "setIfaceConfigNative": ethernet::set_iface_config,
+        "getEthernetIfaceConfigNative": ethernet::get_ethernet_iface_config,
         "getEthernetDeviceInfosNative": ethernet::get_ethernet_device_infos,
         "getMacAddressNative": ethernet::get_mac_address,
         "onInterfaceStateChangeNative": register::on_interface_state_change,

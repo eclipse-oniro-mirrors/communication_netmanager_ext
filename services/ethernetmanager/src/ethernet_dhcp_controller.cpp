@@ -58,31 +58,54 @@ void EthernetDhcpController::RegisterDhcpCallback(sptr<EthernetDhcpCallback> cal
 
 void EthernetDhcpController::StartClient(const std::string &iface, bool bIpv6)
 {
+    StartClient(iface, true, bIpv6);
+}
+
+void EthernetDhcpController::StopClient(const std::string &iface, bool bIpv6)
+{
+    StopClient(iface, true, bIpv6);
+}
+
+bool EthernetDhcpController::StartClient(const std::string &iface, bool enableV4, bool enableV6)
+{
+    if (!enableV4 && !enableV6) {
+        return true;
+    }
     clientEvent.OnIpSuccessChanged = EthernetDhcpControllerResultNotify::OnSuccess;
     clientEvent.OnIpFailChanged = EthernetDhcpControllerResultNotify::OnFailed;
     dhcpResultNotify_->SetEthernetDhcpController(this);
     if (RegisterDhcpClientCallBack(iface.c_str(), &clientEvent) != DHCP_SUCCESS) {
         NETMGR_EXT_LOG_E("RegisterDhcpClientCallBack failed.");
-        return;
+        return false;
     }
-    NETMGR_EXT_LOG_I("Start dhcp client iface[%{public}s] ipv6[%{public}d]", iface.c_str(), bIpv6);
+    NETMGR_EXT_LOG_I("Start dhcp client iface[%{public}s] ipv4[%{public}d] ipv6[%{public}d]",
+        iface.c_str(), enableV4, enableV6);
     RouterConfig config;
-    config.bIpv6 = bIpv6;
+    config.bIpv4 = enableV4;
+    config.bIpv6 = enableV6;
     if (strncpy_s(config.ifname, sizeof(config.ifname), iface.c_str(), iface.length()) != DHCP_SUCCESS) {
         NETMGR_EXT_LOG_E("strncpy_s config.ifname failed.");
-        return;
+        return false;
     }
     if (StartDhcpClient(config) != DHCP_SUCCESS) {
         NETMGR_EXT_LOG_E("StartDhcpClient failed.");
+        return false;
     }
+    return true;
 }
 
-void EthernetDhcpController::StopClient(const std::string &iface, bool bIpv6)
+bool EthernetDhcpController::StopClient(const std::string &iface, bool stopV4, bool stopV6)
 {
-    NETMGR_EXT_LOG_D("StopClient iface[%{public}s] ipv6[%{public}d]", iface.c_str(), bIpv6);
-    if (StopDhcpClient(iface.c_str(), bIpv6) != DHCP_SUCCESS) {
-        NETMGR_EXT_LOG_E("StopDhcpClient failed.");
+    if (!stopV4 && !stopV6) {
+        return true;
     }
+    NETMGR_EXT_LOG_D("StopClient iface[%{public}s] ipv4[%{public}d] ipv6[%{public}d]",
+        iface.c_str(), stopV4, stopV6);
+    if (StopDhcpClient(iface.c_str(), stopV6, stopV4) != DHCP_SUCCESS) {
+        NETMGR_EXT_LOG_E("StopDhcpClient failed.");
+        return false;
+    }
+    return true;
 }
 
 void EthernetDhcpController::OnDhcpSuccess(const std::string &iface, DhcpResult *result)
@@ -102,6 +125,8 @@ void EthernetDhcpController::OnDhcpSuccess(const std::string &iface, DhcpResult 
     dhcpResult.dns1 = result->strOptDns1;
     dhcpResult.dns2 = result->strOptDns2;
     dhcpResult.randIpv6Addr = result->strOptRandIpv6Addr;
+    dhcpResult.dhcpServerIP = result->strOptServerId;
+    dhcpResult.leaseDuration = result->uOptLeasetime;
     cbObject_->OnDhcpSuccess(dhcpResult);
 }
 

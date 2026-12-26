@@ -20,6 +20,7 @@
 
 #include "errorcode_convertor.h"
 #include "ethernet_client.h"
+#include "ethernet_iface_config.h"
 #include "interface_configuration.h"
 #include "net_manager_constants.h"
 #include "netmanager_base_common_utils.h"
@@ -111,6 +112,12 @@ int32_t GetIfaceConfig(const rust::String &iface, InterfaceConfigurationAni &ifa
         std::string(iface), config);
     if (ret == NetManagerStandard::NETMANAGER_EXT_SUCCESS && config != nullptr) {
         ifaceConfig.mode = config->mode_;
+        int32_t modeIpv6 = static_cast<int32_t>(config->modeIpv6_);
+        if (modeIpv6 < static_cast<int32_t>(NetManagerStandard::STATIC) ||
+            modeIpv6 > static_cast<int32_t>(NetManagerStandard::LAN_DHCP)) {
+            modeIpv6 = static_cast<int32_t>(config->mode_);
+        }
+        ifaceConfig.mode_ipv6 = modeIpv6;
         ifaceConfig.ip_addr = AccumulateNetAddress(config->ipStatic_.ipAddrList_);
         ifaceConfig.route = AccumulateNetAddress(config->ipStatic_.routeList_);
         ifaceConfig.gateway = AccumulateNetAddress(config->ipStatic_.gatewayList_);
@@ -148,12 +155,18 @@ int32_t SetIfaceConfig(const rust::String &iface, const InterfaceConfigurationAn
         ifaceConfig.mode > static_cast<int32_t>(NetManagerStandard::IPSetMode::LAN_DHCP)) {
         return NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER;
     }
+    if (ifaceConfig.mode_ipv6 != NetManagerStandard::MODE_IPV6_INHERIT &&
+        (ifaceConfig.mode_ipv6 < static_cast<int32_t>(NetManagerStandard::IPSetMode::STATIC) ||
+         ifaceConfig.mode_ipv6 > static_cast<int32_t>(NetManagerStandard::IPSetMode::LAN_DHCP))) {
+        return NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER;
+    }
     sptr<NetManagerStandard::InterfaceConfiguration> config =
         new (std::nothrow) NetManagerStandard::InterfaceConfiguration();
     if (config == nullptr) {
         return NetManagerStandard::NETMANAGER_EXT_ERR_INTERNAL;
     }
     config->mode_ = static_cast<NetManagerStandard::IPSetMode>(ifaceConfig.mode);
+    config->modeIpv6_ = static_cast<NetManagerStandard::IPSetMode>(ifaceConfig.mode_ipv6);
     ExtractNetAddrBySeparator(std::string(ifaceConfig.ip_addr), config->ipStatic_.ipAddrList_);
     ExtractNetAddrBySeparator(std::string(ifaceConfig.route), config->ipStatic_.routeList_);
     ExtractNetAddrBySeparator(std::string(ifaceConfig.gateway), config->ipStatic_.gatewayList_);
@@ -176,6 +189,46 @@ int32_t SetIfaceConfig(const rust::String &iface, const InterfaceConfigurationAn
 
     return DelayedSingleton<NetManagerStandard::EthernetClient>::GetInstance()->SetIfaceConfig(
         std::string(iface), config);
+}
+
+int32_t GetEthernetIfaceConfig(const rust::String &iface, EthernetIfaceConfigAni &ifaceConfig)
+{
+    sptr<NetManagerStandard::EthernetIfaceConfig> config;
+    auto ret = DelayedSingleton<NetManagerStandard::EthernetClient>::GetInstance()->GetEthernetIfaceConfig(
+        std::string(iface), config);
+    if (ret != NetManagerStandard::NETMANAGER_EXT_SUCCESS || config == nullptr) {
+        return config == nullptr && ret == NetManagerStandard::NETMANAGER_EXT_SUCCESS ?
+            NetManagerStandard::NETMANAGER_EXT_ERR_INTERNAL : ret;
+    }
+    auto fillNetAddress = [](const NetManagerStandard::INetAddr &addr, NetAddressAni &out) {
+        out.address = addr.address_;
+        out.family = NetManagerStandard::INetAddr::IpType::IPV4;
+        out.port = addr.address_.empty() ? 0 : addr.port_;
+        if (!addr.address_.empty() &&
+            NetManagerStandard::CommonUtils::GetAddrFamily(addr.address_) == AF_INET6) {
+            out.family = NetManagerStandard::INetAddr::IpType::IPV6;
+        }
+    };
+    auto fillNetAddrList = [&fillNetAddress](const std::vector<NetManagerStandard::INetAddr> &list, auto &outList) {
+        for (const auto &addr : list) {
+            NetAddressAni item;
+            fillNetAddress(addr, item);
+            outList.push_back(item);
+        }
+    };
+    auto fillIpInfo = [&fillNetAddress, &fillNetAddrList](const NetManagerStandard::IpInfo &info, IpInfoAni &out) {
+        out.mode = static_cast<int32_t>(info.mode_);
+        out.lease_duration = info.leaseDuration_;
+        fillNetAddrList(info.ipAddrList_, out.ip_addresses);
+        fillNetAddrList(info.gatewayList_, out.gateway);
+        fillNetAddrList(info.netMaskList_, out.netmask);
+        fillNetAddrList(info.dnsServers_, out.dns);
+        fillNetAddress(info.dhcpServerIP_, out.dhcp_server_ip);
+    };
+    ifaceConfig.iface = config->iface_;
+    fillIpInfo(config->ipv4Info_, ifaceConfig.ipv4_info);
+    fillIpInfo(config->ipv6Info_, ifaceConfig.ipv6_info);
+    return ret;
 }
 
 int32_t GetDeviceInformation(rust::Vec<EthernetDeviceInfosAni> &deviceInfos)

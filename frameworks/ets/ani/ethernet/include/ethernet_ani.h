@@ -29,6 +29,7 @@ namespace NetManagerAni {
 struct InterfaceConfigurationAni;
 struct EthernetDeviceInfosAni;
 struct MacAddressInfoAni;
+struct EthernetIfaceConfigAni;
 
 int32_t IsEthernetEnabled(bool &enabled);
 int32_t DisableEthernetInterface();
@@ -37,6 +38,7 @@ int32_t g_getAllActiveIfaces(rust::Vec<rust::String> &activeIfaces);
 int32_t IsIfaceActive(const rust::String &iface, int32_t &activeStatus);
 int32_t GetIfaceConfig(const rust::String &iface, InterfaceConfigurationAni &ifaceConfig);
 int32_t SetIfaceConfig(const rust::String &iface, const InterfaceConfigurationAni &ifaceConfig);
+int32_t GetEthernetIfaceConfig(const rust::String &iface, EthernetIfaceConfigAni &ifaceConfig);
 int32_t GetDeviceInformation(rust::Vec<EthernetDeviceInfosAni> &deviceInfos);
 int32_t GetMacAddress(rust::Vec<MacAddressInfoAni> &macAddrs);
 int32_t RegisterInterfaceStateCallback();

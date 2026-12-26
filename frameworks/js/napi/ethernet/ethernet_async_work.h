@@ -27,6 +27,9 @@ void GetMacAddressCallback(napi_env env, napi_status status, void *data);
 void ExecGetIfaceConfig(napi_env env, void *data);
 void GetIfaceConfigCallback(napi_env env, napi_status status, void *data);
 
+void ExecGetEthernetIfaceConfig(napi_env env, void *data);
+void GetEthernetIfaceConfigCallback(napi_env env, napi_status status, void *data);
+
 void ExecSetIfaceConfig(napi_env env, void *data);
 void SetIfaceConfigCallback(napi_env env, napi_status status, void *data);
 

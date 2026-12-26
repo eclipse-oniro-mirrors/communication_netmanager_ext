@@ -20,6 +20,7 @@
 #include "ethernet_async_work.h"
 #include "get_all_active_ifaces_context.h"
 #include "get_device_infomation.h"
+#include "get_ethernet_iface_config_context.h"
 #include "get_mac_address_context.h"
 #include "get_iface_config_context.h"
 #include "mac_address_info.h"
@@ -43,6 +44,7 @@ namespace NetManagerStandard {
 namespace {
 constexpr const char *GET_MAC_ADDR = "getMacAddress";
 constexpr const char *GET_IFACE = "getIfaceConfig";
+constexpr const char *GET_ETHERNET_IFACE_CONFIG = "getEthernetIfaceConfig";
 constexpr const char *SET_IFACE = "setIfaceConfig";
 constexpr const char *IS_IFACE = "isIfaceActive";
 constexpr const char *GET_ALL_IFACES = "getAllActiveIfaces";
@@ -68,6 +70,12 @@ napi_value GetIfaceConfig(napi_env env, napi_callback_info info)
 {
     return ModuleTemplate::Interface<GetIfaceConfigContext>(env, info, GET_IFACE, nullptr,
         EthernetAsyncWork::ExecGetIfaceConfig, EthernetAsyncWork::GetIfaceConfigCallback);
+}
+
+napi_value GetEthernetIfaceConfig(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<GetEthernetIfaceConfigContext>(env, info, GET_ETHERNET_IFACE_CONFIG, nullptr,
+        EthernetAsyncWork::ExecGetEthernetIfaceConfig, EthernetAsyncWork::GetEthernetIfaceConfigCallback);
 }
 
 napi_value SetIfaceConfig(napi_env env, napi_callback_info info)
@@ -153,6 +161,7 @@ static napi_value DeclareEthernetInterface(napi_env env, napi_value exports)
     NapiUtils::DefineProperties(env, exports, {
         DECLARE_NAPI_FUNCTION(GET_MAC_ADDR, GetMacAddress),
         DECLARE_NAPI_FUNCTION(GET_IFACE, GetIfaceConfig),
+        DECLARE_NAPI_FUNCTION(GET_ETHERNET_IFACE_CONFIG, GetEthernetIfaceConfig),
         DECLARE_NAPI_FUNCTION(SET_IFACE, SetIfaceConfig),
         DECLARE_NAPI_FUNCTION(IS_IFACE, IsIfaceActive),
         DECLARE_NAPI_FUNCTION(GET_ALL_IFACES, GetAllActiveIfaces),

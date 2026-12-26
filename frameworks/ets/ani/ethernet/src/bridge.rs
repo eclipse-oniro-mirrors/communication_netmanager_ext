@@ -90,6 +90,34 @@ pub struct InterfaceStateInfo {
     pub active: bool,
 }
 
+#[ani_rs::ani(path = "@ohos.net.ethernet.ethernet.NetAddressInner")]
+#[derive(Clone, Default)]
+pub struct NetAddress {
+    pub address: String,
+    pub family: Option<i32>,
+    pub port: Option<i32>,
+}
+
+#[ani_rs::ani(path = "@ohos.net.ethernet.ethernet.IpInfoInner")]
+#[derive(Clone)]
+pub struct IpInfo {
+    pub mode: IPSetMode,
+    pub ip_addresses: Vec<NetAddress>,
+    pub gateway: Vec<NetAddress>,
+    pub net_mask: Vec<NetAddress>,
+    pub dns_servers: Vec<NetAddress>,
+    pub dhcp_server_i_p: NetAddress,
+    pub lease_duration: i32,
+}
+
+#[ani_rs::ani(path = "@ohos.net.ethernet.ethernet.EthernetIfaceConfigInner")]
+#[derive(Clone)]
+pub struct EthernetIfaceConfig {
+    pub iface: String,
+    pub ipv4_info: IpInfo,
+    pub ipv6_info: IpInfo,
+}
+
 #[ani_rs::ani(path = "@ohos.net.ethernet.ethernet.InterfaceConfigurationInner")]
 #[derive(Clone)]
 pub struct InterfaceConfiguration {
@@ -100,6 +128,7 @@ pub struct InterfaceConfiguration {
     pub net_mask: String,
     pub dns_servers: String,
     pub http_proxy: Option<HttpProxy>,
+    pub mode_ipv6: Option<IPSetMode>,
 }
 
 #[ani_rs::ani(path = "@ohos.net.ethernet.ethernet.EthernetDeviceInfosInner")]

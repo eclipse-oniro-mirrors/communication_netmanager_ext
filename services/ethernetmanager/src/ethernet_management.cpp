@@ -15,6 +15,8 @@
 
 #include "ethernet_management.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <fcntl.h>
 #include <fstream>
 #include <regex>
@@ -71,6 +73,8 @@ constexpr uint32_t INDEX_FOUR = 4;
 constexpr uint32_t INDEX_FIVE = 5;
 constexpr uint32_t BUFFER_SIZE = 64;
 constexpr const char *SYS_PARAM_PERSIST_EDM_SET_ETHERNET_IP_DISABLE = "persist.edm.set_ethernet_ip_disable";
+constexpr const char *DEFAULT_IPV6_MAX_ADDRESS = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff";
+constexpr int32_t DHCP_IPV6_ENABLE = 1;
 #ifdef NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE
 constexpr int64_t SECURITY_GUARD_EVENT_ID = 0x3600000A;
 constexpr const char *SECURITY_GUARD_EVENT_VERSION = "1.0";
@@ -210,40 +214,72 @@ void EthernetManagement::UpdateInterfaceState(const std::string &dev, bool up)
         return;
     }
     devState->SetLinkUp(up);
-    IPSetMode mode = devState->GetIPSetMode();
-    bool dhcpReqState = devState->GetDhcpReqState();
-    NETMGR_EXT_LOG_D("EthernetManagement UpdateInterfaceState mode[%{public}d] dhcpReqState[%{public}d]",
-                     static_cast<int32_t>(mode), dhcpReqState);
+    sptr<InterfaceConfiguration> ifCfg = devState->GetIfcfg();
+    auto pair = EthernetIpUtils::ResolveModePair(ifCfg);
+    NETMGR_EXT_LOG_D("EthernetManagement UpdateInterfaceState desiredMask[%{public}u] runningMask[%{public}u]",
+        EthernetIpUtils::GetDesiredDhcpMask(pair), devState->GetDhcpRunningMask());
     if (up) {
-        if (!devState->IsLanIface()) {
-            devState->RemoteUpdateNetSupplierInfo();
-        }
-        if ((mode == DHCP || mode == LAN_DHCP) && !dhcpReqState) {
-            StartDhcpClient(dev, devState);
-        } else {
-            if (devState->IsLanIface()) {
-                ethLanManageMent_->UpdateLanLinkInfo(devState);
-            } else {
-                devState->RemoteUpdateNetLinkInfo();
-            }
-        }
+        UpdateInterfaceUp(dev, devState, ifCfg, pair);
     } else {
-        if ((mode == DHCP || mode == LAN_DHCP) && dhcpReqState) {
-            StopDhcpClient(dev, devState);
-        }
-        if (devState->IsLanIface()) {
-            ethLanManageMent_->ReleaseLanNetLink(devState);
+        UpdateInterfaceDown(dev, devState, devState->IsLanIface());
+    }
+}
+
+void EthernetManagement::UpdateInterfaceUp(const std::string &dev, sptr<DevInterfaceState> devState,
+    const sptr<InterfaceConfiguration> &ifCfg, const EthernetIpUtils::ModePair &pair)
+{
+    uint8_t desiredMask = EthernetIpUtils::GetDesiredDhcpMask(pair);
+    if (devState->IsLanIface()) {
+        if (desiredMask != 0) {
+            ReconcileDhcp(dev, devState, pair);
         } else {
-            devState->RemoteUpdateNetSupplierInfo();
+            devState->UpdateLanLinkInfo();
+            ethLanManageMent_->UpdateLanLinkInfo(devState);
         }
+        return;
+    }
+    devState->RemoteUpdateNetSupplierInfo();
+    bool hasStaticFamily = EthernetIpUtils::HasStaticFamily(pair);
+    if (hasStaticFamily && ifCfg != nullptr) {
+        StaticConfiguration merged;
+        {
+            std::shared_lock<std::shared_mutex> lock(mutex_);
+            merged = BuildMergedStaticConfigLocked(dev, ifCfg);
+            devState->UpdateLinkInfo(merged);
+        }
+        devState->RemoteUpdateNetLinkInfo();
+    }
+    uint8_t runningBefore = devState->GetDhcpRunningMask();
+    if (desiredMask != 0) {
+        ReconcileDhcp(dev, devState, pair);
+        if (!hasStaticFamily && runningBefore != 0 && runningBefore == desiredMask) {
+            devState->RemoteUpdateNetLinkInfo();
+        }
+    }
+}
+
+void EthernetManagement::UpdateInterfaceDown(const std::string &dev, sptr<DevInterfaceState> devState, bool isLan)
+{
+    uint8_t runningMask = devState->GetDhcpRunningMask();
+    if (runningMask != 0) {
+        StopDhcpClientFamilies(dev, devState, runningMask);
+    }
+    if (isLan) {
+        ethLanManageMent_->ReleaseLanNetLink(devState);
+    } else {
+        devState->RemoteUpdateNetSupplierInfo();
+    }
+    {
         std::unique_lock<std::shared_mutex> lock2(mutex_);
         netLinkConfigs_.erase(dev);
         configsV4_.erase(dev);
         configsV6_.erase(dev);
-#if defined(NET_EXTENSIBLE_AUTHENTICATION) || defined(NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE)
-        devState->SetIpConnectFlag(false);
-#endif
+        ClearLeaseMetaLocked(dev);
     }
+    devState->ClearLinkInfo();
+#if defined(NET_EXTENSIBLE_AUTHENTICATION) || defined(NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE)
+    devState->SetIpConnectFlag(false);
+#endif
 }
 
 #if defined(NET_EXTENSIBLE_AUTHENTICATION) || defined(NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE)
@@ -259,8 +295,16 @@ void EthernetManagement::ForceRestartDhcp(const std::string &dev)
     }
     auto state = it->second;
     lock.unlock();
-    StopDhcpClient(dev, state);
-    StartDhcpClient(dev, state);
+    auto ifCfg = state->GetIfcfg();
+    auto pair = EthernetIpUtils::ResolveModePair(ifCfg);
+    uint8_t desiredMask = EthernetIpUtils::GetDesiredDhcpMask(pair);
+    NETMGR_EXT_LOG_I("DHCP restart triggered: IP connected=%{public}d", state->GetIpConnectFlag());
+    if (desiredMask == 0 || state->GetIpConnectFlag()) {
+        return;
+    }
+    NETMGR_EXT_LOG_I("start StopDhcpClient and StartDhcpClient desiredMask[%{public}u]", desiredMask);
+    StopDhcpClientFamilies(dev, state, desiredMask);
+    StartDhcpClientFamilies(dev, state, desiredMask);
 
     return;
 }
@@ -355,32 +399,46 @@ int32_t EthernetManagement::UpdateDevInterfaceCfg(const std::string &iface, sptr
         NETMGR_EXT_LOG_E("The iface[%{public}s] device ifcfg is nullptr", iface.c_str());
         return ETHERNET_ERR_DEVICE_INFORMATION_NOT_EXIST;
     }
-    if (!ModeInputCheck(devIfcfg->mode_, cfg->mode_)) {
+    EthernetIpUtils::ModePair oldPair = EthernetIpUtils::ResolveModePair(devIfcfg);
+    EthernetIpUtils::ModePair newPair{STATIC, STATIC};
+    if (!EthernetIpUtils::ResolveAndValidateModePair(cfg, newPair)) {
+        NETMGR_EXT_LOG_E("The iface[%{public}s] device invalid mode configuration", iface.c_str());
+        return NETMANAGER_ERR_INVALID_PARAMETER;
+    }
+    if (!ModeInputCheck(oldPair, newPair)) {
         NETMGR_EXT_LOG_E("The iface[%{public}s] device can not exchange between WAN and LAN", iface.c_str());
         return NETMANAGER_ERR_INVALID_PARAMETER;
     }
-    if (!CanModifyCheck(devIfcfg->mode_, cfg->mode_)) {
+    if (!CanModifyCheck(oldPair, newPair)) {
         NETMGR_EXT_LOG_E("The iface[%{public}s] device is not allowed to update", iface.c_str());
         return NETMANAGER_ERR_PERMISSION_DENIED;
     }
-    if (!ethConfiguration_->WriteUserConfiguration(iface, cfg)) {
+    sptr<InterfaceConfiguration> normalized = nullptr;
+    int32_t ret = NormalizeUserCfg(iface, cfg, newPair, normalized);
+    if (ret != NETMANAGER_EXT_SUCCESS) {
+        return ret;
+    }
+    if (!ethConfiguration_->WriteUserConfiguration(iface, normalized)) {
         NETMGR_EXT_LOG_E("EthernetManagement write user configurations error!");
         return ETHERNET_ERR_USER_CONIFGURATION_WRITE_FAIL;
     }
-    if (devIfcfg->mode_ != cfg->mode_) {
-        ProcessChangeMode(iface, devState, cfg);
-    } else if (cfg->mode_ == DHCP) {
-        devState->UpdateNetHttpProxy(cfg->httpProxy_);
+    return ApplyDevInterfaceCfg(iface, devState, normalized, oldPair, newPair);
+}
+
+int32_t EthernetManagement::NormalizeUserCfg(const std::string &iface, const sptr<InterfaceConfiguration> &cfg,
+    const EthernetIpUtils::ModePair &newPair, sptr<InterfaceConfiguration> &normalized)
+{
+    normalized = sptr<InterfaceConfiguration>::MakeSptr();
+    if (normalized == nullptr) {
+        return NETMANAGER_EXT_ERR_LOCAL_PTR_NULL;
     }
-    if (devState->IsLanIface()) {
-        ethLanManageMent_->GetOldLinkInfo(devState);
-        devState->SetLancfg(cfg);
-        ethLanManageMent_->UpdateLanLinkInfo(devState);
-    } else {
-        devState->SetIfcfg(cfg);
+    normalized->mode_ = newPair.v4;
+    normalized->modeIpv6_ = newPair.v6;
+    normalized->httpProxy_ = cfg->httpProxy_;
+    if (!EthernetIpUtils::NormalizeStaticConfiguration(cfg->ipStatic_, newPair, normalized->ipStatic_)) {
+        NETMGR_EXT_LOG_E("The iface[%{public}s] device invalid static configuration", iface.c_str());
+        return NETMANAGER_ERR_INVALID_PARAMETER;
     }
-    std::unique_lock<std::shared_mutex> lock2(mutex_);
-    devCfgs_[iface] = cfg;
     return NETMANAGER_EXT_SUCCESS;
 }
 
@@ -395,6 +453,29 @@ bool EthernetManagement::CanModifyCheck(IPSetMode origin, IPSetMode input)
     NETMGR_EXT_LOG_D("Set ethernet ip is disabled: %{public}d, origin mode: %{public}d, input mode: %{public}d",
         isSetEthernetIpDisabled, origin, input);
     if (isSetEthernetIpDisabled && origin == STATIC && (input == DHCP || input == STATIC)) {
+#ifdef NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE
+        ReportSetEthIpIntercept();
+#endif
+        return false;
+    }
+    return true;
+}
+
+bool EthernetManagement::CanModifyCheck(const EthernetIpUtils::ModePair &origin,
+    const EthernetIpUtils::ModePair &input)
+{
+    if (!EthernetIpUtils::IsValidFamilyMode(input.v4) || !EthernetIpUtils::IsValidFamilyMode(input.v6)) {
+        NETMGR_EXT_LOG_E("Invalid family mode");
+        return false;
+    }
+    std::string param(SYS_PARAM_PERSIST_EDM_SET_ETHERNET_IP_DISABLE);
+    bool isSetEthernetIpDisabled = OHOS::system::GetBoolParameter(param, false);
+    bool blocked = EthernetIpUtils::IsOldEdmBlocked(origin.v4, input.v4) ||
+                   EthernetIpUtils::IsOldEdmBlocked(origin.v6, input.v6);
+    NETMGR_EXT_LOG_D("Set ethernet ip is disabled: %{public}d, origin v4: %{public}d v6: %{public}d, "
+        "input v4: %{public}d v6: %{public}d",
+        isSetEthernetIpDisabled, origin.v4, origin.v6, input.v4, input.v6);
+    if (isSetEthernetIpDisabled && blocked) {
 #ifdef NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE
         ReportSetEthIpIntercept();
 #endif
@@ -454,42 +535,465 @@ void EthernetManagement::ProcessChangeMode(
 int32_t EthernetManagement::UpdateDevInterfaceLinkInfo(EthernetDhcpCallback::DhcpResult &dhcpResult)
 {
     NETMGR_EXT_LOG_D("EthernetManagement::UpdateDevInterfaceLinkInfo");
-    std::unique_lock<std::shared_mutex> locker(mutex_);
-    auto fit = devs_.find(dhcpResult.iface);
-    if (fit == devs_.end() || fit->second == nullptr) {
-        NETMGR_EXT_LOG_E("The iface[%{public}s] device or device information does not exist", dhcpResult.iface.c_str());
-        return ETHERNET_ERR_DEVICE_INFORMATION_NOT_EXIST;
-    }
-    if (!fit->second->GetLinkUp()) {
-        NETMGR_EXT_LOG_E("The iface[%{public}s] The device is not turned on", dhcpResult.iface.c_str());
-        return ETHERNET_ERR_DEVICE_NOT_LINK;
-    }
-
-    IPSetMode mode = fit->second->GetIPSetMode();
-    if (mode == IPSetMode::STATIC || mode == IPSetMode::LAN_STATIC) {
-        NETMGR_EXT_LOG_E("The iface[%{public}s] set mode is STATIC now", dhcpResult.iface.c_str());
-        return ETHERNET_ERR_DEVICE_NOT_LINK;
-    }
-
-    StaticConfiguration& config = netLinkConfigs_[dhcpResult.iface];
-    if (UpdataEthernetConfig(dhcpResult, config) != 0) {
-        NETMGR_EXT_LOG_E("EthernetManagement dhcp updata to configurations error!");
-        return ETHERNET_ERR_CONVERT_CONFIGURATINO_FAIL;
+    sptr<DevInterfaceState> devState = nullptr;
+    StaticConfiguration merged;
+    bool shouldApply = false;
+    bool isLan = false;
+    {
+        std::unique_lock<std::shared_mutex> locker(mutex_);
+        int32_t ret = UpdateDhcpStateLocked(dhcpResult, devState, merged, shouldApply);
+        if (ret != NETMANAGER_EXT_SUCCESS || !shouldApply) {
+            return ret;
+        }
+        isLan = devState->IsLanIface();
+        if (isLan) {
+            ethLanManageMent_->GetOldLinkInfo(devState);
+            devState->UpdateLanLinkInfo(merged);
+        } else {
+            devState->UpdateLinkInfo(merged);
+        }
     }
 
-    if (fit->second->IsLanIface()) {
-        ethLanManageMent_->GetOldLinkInfo(fit->second);
-        fit->second->UpdateLanLinkInfo(config);
-        ethLanManageMent_->UpdateLanLinkInfo(fit->second);
+    if (isLan) {
+        ethLanManageMent_->UpdateLanLinkInfo(devState);
     } else {
-        fit->second->UpdateLinkInfo(config);
-        fit->second->RemoteUpdateNetLinkInfo();
+        devState->RemoteUpdateNetLinkInfo();
     }
 #if defined(NET_EXTENSIBLE_AUTHENTICATION) || defined(NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE)
     NETMGR_EXT_LOG_D("ipConnectFlag is set true.");
-    fit->second->SetIpConnectFlag(true);
+    devState->SetIpConnectFlag(true);
 #endif
     return NETMANAGER_EXT_SUCCESS;
+}
+
+int32_t EthernetManagement::UpdateDhcpStateLocked(EthernetDhcpCallback::DhcpResult &dhcpResult,
+    sptr<DevInterfaceState> &devState, StaticConfiguration &merged, bool &shouldApply)
+{
+    auto fit = devs_.find(dhcpResult.iface);
+    if (fit == devs_.end() || fit->second == nullptr) {
+        NETMGR_EXT_LOG_E("The iface[%{public}s] device or device information does not exist",
+            dhcpResult.iface.c_str());
+        return ETHERNET_ERR_DEVICE_INFORMATION_NOT_EXIST;
+    }
+    devState = fit->second;
+    if (!devState->GetLinkUp()) {
+        NETMGR_EXT_LOG_E("The iface[%{public}s] The device is not turned on", dhcpResult.iface.c_str());
+        return ETHERNET_ERR_DEVICE_NOT_LINK;
+    }
+    if (dhcpResult.ipAddr.empty()) {
+        NETMGR_EXT_LOG_E("DhcpResult ip addr is empty");
+        return ETHERNET_ERR_CONVERT_CONFIGURATINO_FAIL;
+    }
+    int family = CommonUtils::GetAddrFamily(dhcpResult.ipAddr);
+    if (family != AF_INET && family != AF_INET6) {
+        NETMGR_EXT_LOG_E("DhcpResult ip addr family invalid");
+        return ETHERNET_ERR_CONVERT_CONFIGURATINO_FAIL;
+    }
+    sptr<InterfaceConfiguration> ifCfg = devState->GetIfcfg();
+    if (ifCfg == nullptr) {
+        NETMGR_EXT_LOG_E("The iface[%{public}s] device ifcfg is nullptr", dhcpResult.iface.c_str());
+        return ETHERNET_ERR_DEVICE_INFORMATION_NOT_EXIST;
+    }
+    auto pair = EthernetIpUtils::ResolveModePair(ifCfg);
+    if (!EthernetIpUtils::IsFamilyDhcp(EthernetIpUtils::GetFamilyMode(pair, family))) {
+        NETMGR_EXT_LOG_I("The iface[%{public}s] family[%{public}d] mode is static, ignore dhcp result",
+            dhcpResult.iface.c_str(), family);
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    uint64_t generation = devState->GetConfigGeneration();
+    StaticConfiguration tempConfig;
+    if (UpdataEthernetConfig(dhcpResult, tempConfig) != NETMANAGER_EXT_SUCCESS) {
+        NETMGR_EXT_LOG_E("EthernetManagement dhcp updata to configurations error!");
+        return ETHERNET_ERR_CONVERT_CONFIGURATINO_FAIL;
+    }
+    if (generation != devState->GetConfigGeneration()) {
+        NETMGR_EXT_LOG_W("Config generation changed, drop stale dhcp result iface[%{public}s]",
+            dhcpResult.iface.c_str());
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    UpdateLeaseMetaLocked(dhcpResult.iface, family, dhcpResult, generation);
+    merged = BuildMergedStaticConfigLocked(dhcpResult.iface, ifCfg);
+    shouldApply = true;
+    return NETMANAGER_EXT_SUCCESS;
+}
+
+bool EthernetManagement::StartDhcpClientFamilies(const std::string &dev, sptr<DevInterfaceState> &devState,
+    uint8_t startMask)
+{
+    if (devState == nullptr || startMask == 0) {
+        return true;
+    }
+    if (ethDhcpController_ == nullptr) {
+        NETMGR_EXT_LOG_E("ethDhcpController_ is nullptr");
+        return false;
+    }
+    bool enableV4 = (startMask & EthernetIpUtils::DHCP_FAMILY_V4) != 0;
+    bool enableV6 = (startMask & EthernetIpUtils::DHCP_FAMILY_V6) != 0;
+    if (!ethDhcpController_->StartClient(dev, enableV4, enableV6)) {
+        NETMGR_EXT_LOG_E("Start dhcp client failed iface[%{public}s] mask[%{public}u]", dev.c_str(), startMask);
+        return false;
+    }
+    devState->SetDhcpRunningBits(startMask);
+    return true;
+}
+
+void EthernetManagement::StopDhcpClientFamilies(const std::string &dev, sptr<DevInterfaceState> &devState,
+    uint8_t stopMask)
+{
+    if (devState == nullptr || stopMask == 0) {
+        return;
+    }
+    bool stopV4 = (stopMask & EthernetIpUtils::DHCP_FAMILY_V4) != 0;
+    bool stopV6 = (stopMask & EthernetIpUtils::DHCP_FAMILY_V6) != 0;
+    if (ethDhcpController_ != nullptr) {
+        ethDhcpController_->StopClient(dev, stopV4, stopV6);
+    }
+    devState->ClearDhcpRunningBits(stopMask);
+    {
+        std::unique_lock<std::shared_mutex> lock(mutex_);
+        netLinkConfigs_.erase(dev);
+        if (stopV4) {
+            configsV4_.erase(dev);
+            ClearLeaseMetaLocked(dev, AF_INET);
+        }
+        if (stopV6) {
+            configsV6_.erase(dev);
+            ClearLeaseMetaLocked(dev, AF_INET6);
+        }
+    }
+}
+
+void EthernetManagement::ReconcileDhcp(const std::string &iface, sptr<DevInterfaceState> devState,
+    const EthernetIpUtils::ModePair &pair)
+{
+    if (devState == nullptr || !devState->GetLinkUp()) {
+        return;
+    }
+    uint8_t desiredMask = EthernetIpUtils::GetDesiredDhcpMask(pair);
+    uint8_t runningMask = devState->GetDhcpRunningMask();
+    uint8_t toStart = desiredMask & static_cast<uint8_t>(~runningMask);
+    uint8_t toStop = runningMask & static_cast<uint8_t>(~desiredMask);
+    if (toStop != 0) {
+        bool stopV4 = (toStop & EthernetIpUtils::DHCP_FAMILY_V4) != 0;
+        bool stopV6 = (toStop & EthernetIpUtils::DHCP_FAMILY_V6) != 0;
+        bool needRestartV4 = stopV6 && !stopV4 && EthernetIpUtils::IsFamilyDhcp(pair.v4) &&
+            (runningMask & EthernetIpUtils::DHCP_FAMILY_V4) != 0;
+        uint8_t stopMask = toStop;
+        if (needRestartV4) {
+            stopMask |= EthernetIpUtils::DHCP_FAMILY_V4;
+        }
+        StopDhcpClientFamilies(iface, devState, stopMask);
+        if (stopV6) {
+            if (EthernetIpUtils::IsFamilyStatic(pair.v6)) {
+                NetsysController::GetInstance().SetEnableIpv6(iface, DHCP_IPV6_ENABLE, true);
+            }
+            if (needRestartV4) {
+                NETMGR_EXT_LOG_I("ReconcileDhcp stop v6, restart v4 iface[%{public}s]", iface.c_str());
+                toStart |= EthernetIpUtils::DHCP_FAMILY_V4;
+            }
+        }
+    }
+    if (toStart != 0) {
+        if (!StartDhcpClientFamilies(iface, devState, toStart)) {
+            NETMGR_EXT_LOG_E("ReconcileDhcp start dhcp failed iface[%{public}s] mask[%{public}u]",
+                iface.c_str(), toStart);
+        }
+    }
+}
+
+StaticConfiguration EthernetManagement::BuildMergedStaticConfigLocked(const std::string &iface,
+    const sptr<InterfaceConfiguration> &cfg) const
+{
+    StaticConfiguration out;
+    if (cfg == nullptr) {
+        return out;
+    }
+    auto pair = EthernetIpUtils::ResolveModePair(cfg);
+    AppendMergedFamilyStaticLocked(iface, AF_INET, pair.v4, cfg->ipStatic_, out);
+    AppendMergedFamilyStaticLocked(iface, AF_INET6, pair.v6, cfg->ipStatic_, out);
+    out.domain_ = cfg->ipStatic_.domain_;
+    return out;
+}
+
+void EthernetManagement::AppendMergedFamilyStaticLocked(const std::string &iface, int family, IPSetMode mode,
+    const StaticConfiguration &stored, StaticConfiguration &out) const
+{
+    if (EthernetIpUtils::IsFamilyStatic(mode)) {
+        EthernetIpUtils::AppendStaticConfiguration(out,
+            EthernetIpUtils::FilterStaticByFamily(stored, family));
+        return;
+    }
+    if (!EthernetIpUtils::IsFamilyDhcp(mode)) {
+        return;
+    }
+    const auto &dynamicConfigs = (family == AF_INET6) ? configsV6_ : configsV4_;
+    auto fit = dynamicConfigs.find(iface);
+    if (fit != dynamicConfigs.end()) {
+        EthernetIpUtils::AppendStaticConfiguration(out,
+            EthernetIpUtils::FilterStaticByFamily(fit->second, family));
+    }
+}
+
+size_t EthernetManagement::GetLeaseIndex(int family)
+{
+    return (family == AF_INET6) ? LEASE_INDEX_V6 : LEASE_INDEX_V4;
+}
+
+void EthernetManagement::RefreshLeaseGenerationLocked(const std::string &iface, int family, uint64_t generation)
+{
+    auto fit = dhcpLeases_.find(iface);
+    if (fit == dhcpLeases_.end()) {
+        return;
+    }
+    auto &meta = fit->second[GetLeaseIndex(family)];
+    if (meta.valid) {
+        meta.generation = generation;
+    }
+}
+
+void EthernetManagement::RefreshUnchangedDhcpLease(const std::string &iface, uint8_t runningBefore,
+    const EthernetIpUtils::ModePair &oldPair, const EthernetIpUtils::ModePair &newPair, uint64_t generation)
+{
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    if (oldPair.v4 == newPair.v4 && EthernetIpUtils::IsFamilyDhcp(newPair.v4) &&
+        (runningBefore & EthernetIpUtils::DHCP_FAMILY_V4) != 0) {
+        RefreshLeaseGenerationLocked(iface, AF_INET, generation);
+    }
+    if (oldPair.v6 == newPair.v6 && EthernetIpUtils::IsFamilyDhcp(newPair.v6) &&
+        (runningBefore & EthernetIpUtils::DHCP_FAMILY_V6) != 0) {
+        RefreshLeaseGenerationLocked(iface, AF_INET6, generation);
+    }
+}
+
+int32_t EthernetManagement::ApplyDevInterfaceCfg(const std::string &iface, sptr<DevInterfaceState> devState,
+    sptr<InterfaceConfiguration> cfg, const EthernetIpUtils::ModePair &oldPair,
+    const EthernetIpUtils::ModePair &newPair)
+{
+    if (devState == nullptr || cfg == nullptr) {
+        return NETMANAGER_EXT_ERR_LOCAL_PTR_NULL;
+    }
+    bool isLan = cfg->mode_ == LAN_STATIC || cfg->mode_ == LAN_DHCP;
+    bool v4Changed = oldPair.v4 != newPair.v4;
+    bool v6Changed = oldPair.v6 != newPair.v6;
+    if (isLan) {
+        ethLanManageMent_->GetOldLinkInfo(devState);
+    }
+    uint8_t runningBefore = devState->GetDhcpRunningMask();
+    {
+        std::unique_lock<std::shared_mutex> lockCache(mutex_);
+        ResetDhcpCacheLocked(iface, v4Changed, v6Changed);
+        if (isLan) {
+            devState->SetLancfg(cfg, false);
+        } else {
+            devState->SetIfcfg(cfg, false);
+            StaticConfiguration merged = BuildMergedStaticConfigLocked(iface, cfg);
+            devState->UpdateLinkInfo(merged);
+        }
+    }
+    ReconcileDhcp(iface, devState, newPair);
+    RefreshUnchangedDhcpLease(iface, runningBefore, oldPair, newPair, devState->GetConfigGeneration());
+    if (isLan) {
+        devState->UpdateLanLinkInfo();
+        ethLanManageMent_->UpdateLanLinkInfo(devState);
+    } else {
+        devState->RemoteUpdateNetLinkInfo();
+    }
+    {
+        std::unique_lock<std::shared_mutex> lock2(mutex_);
+        devCfgs_[iface] = cfg;
+    }
+    return NETMANAGER_EXT_SUCCESS;
+}
+
+void EthernetManagement::ResetDhcpCacheLocked(const std::string &iface, bool v4Changed, bool v6Changed)
+{
+    if (v4Changed) {
+        configsV4_.erase(iface);
+        ClearLeaseMetaLocked(iface, AF_INET);
+    }
+    if (v6Changed) {
+        configsV6_.erase(iface);
+        ClearLeaseMetaLocked(iface, AF_INET6);
+    }
+    netLinkConfigs_.erase(iface);
+}
+
+void EthernetManagement::UpdateLeaseMetaLocked(const std::string &iface, int family,
+    const EthernetDhcpCallback::DhcpResult &dhcpResult, uint64_t generation)
+{
+    auto &meta = dhcpLeases_[iface][GetLeaseIndex(family)];
+    meta.serverIP = dhcpResult.dhcpServerIP;
+    if (dhcpResult.leaseDuration == LEASE_INFINITE_RAW) {
+        meta.leaseDuration = LEASE_DURATION_INFINITE;
+    } else if (dhcpResult.leaseDuration > static_cast<uint32_t>(INT32_MAX)) {
+        NETMGR_EXT_LOG_W("Lease duration exceeds int32 max, truncate: %{public}u", dhcpResult.leaseDuration);
+        meta.leaseDuration = INT32_MAX;
+    } else {
+        meta.leaseDuration = static_cast<int32_t>(dhcpResult.leaseDuration);
+    }
+    meta.generation = generation;
+    meta.valid = true;
+}
+
+void EthernetManagement::ClearLeaseMetaLocked(const std::string &iface, int family)
+{
+    if (family == AF_UNSPEC) {
+        dhcpLeases_.erase(iface);
+        return;
+    }
+    auto fit = dhcpLeases_.find(iface);
+    if (fit != dhcpLeases_.end()) {
+        fit->second[GetLeaseIndex(family)] = DhcpLeaseMeta();
+    }
+}
+
+void EthernetManagement::GetLeaseSnapshotLocked(const std::string &iface, int family, uint64_t generation,
+    DhcpLeaseMeta &meta, bool &valid) const
+{
+    valid = false;
+    auto fit = dhcpLeases_.find(iface);
+    if (fit == dhcpLeases_.end()) {
+        return;
+    }
+    const auto &item = fit->second[GetLeaseIndex(family)];
+    if (item.valid && item.generation == generation) {
+        meta = item;
+        valid = true;
+    }
+}
+
+void EthernetManagement::SetAddrMeta(INetAddr &addr, int family)
+{
+    addr.family_ = (family == AF_INET6) ? INetAddr::IpType::IPV6 : INetAddr::IpType::IPV4;
+    addr.type_ = addr.family_;
+}
+
+void EthernetManagement::AppendUsableGateway(IpInfo &info, int family, const INetAddr &gateway)
+{
+    if (CommonUtils::GetAddrFamily(gateway.address_) != family ||
+        !EthernetIpUtils::IsUsableNextHopAddr(gateway)) {
+        return;
+    }
+    auto it = std::find_if(info.gatewayList_.begin(), info.gatewayList_.end(),
+        [&gateway](const INetAddr &item) { return item.address_ == gateway.address_; });
+    if (it != info.gatewayList_.end()) {
+        return;
+    }
+    INetAddr item = gateway;
+    SetAddrMeta(item, family);
+    info.gatewayList_.push_back(item);
+}
+
+void EthernetManagement::FillLeaseMeta(IpInfo &info, int family, const DhcpLeaseMeta *lease)
+{
+    info.leaseDuration_ = 0;
+    if (lease == nullptr || !lease->valid) {
+        return;
+    }
+    info.leaseDuration_ = lease->leaseDuration;
+    if (!lease->serverIP.empty() && lease->serverIP != "*" &&
+        CommonUtils::GetAddrFamily(lease->serverIP) == family) {
+        INetAddr server;
+        server.address_ = lease->serverIP;
+        SetAddrMeta(server, family);
+        info.dhcpServerIP_ = server;
+    }
+}
+
+void EthernetManagement::FillStaticIpInfo(IpInfo &info, int family, const StaticConfiguration &stored)
+{
+    info.leaseDuration_ = 0;
+    if (!EthernetIpUtils::IsFamilyStatic(info.mode_)) {
+        return;
+    }
+    StaticConfiguration familyCfg = EthernetIpUtils::FilterStaticByFamily(stored, family);
+    for (auto addr : familyCfg.ipAddrList_) {
+        SetAddrMeta(addr, family);
+        info.ipAddrList_.push_back(addr);
+    }
+    bool hasMask = !familyCfg.netMaskList_.empty();
+    if (!hasMask) {
+        hasMask = std::any_of(familyCfg.ipAddrList_.begin(), familyCfg.ipAddrList_.end(),
+            [](const INetAddr &addr) { return !addr.netMask_.empty(); });
+    }
+    if (hasMask) {
+        for (size_t i = 0; i < familyCfg.ipAddrList_.size(); ++i) {
+            INetAddr mask;
+            if (!familyCfg.ipAddrList_[i].netMask_.empty()) {
+                mask.address_ = familyCfg.ipAddrList_[i].netMask_;
+            } else if (i < familyCfg.netMaskList_.size()) {
+                mask.address_ = familyCfg.netMaskList_[i].address_;
+            }
+            if (mask.address_.empty()) {
+                continue;
+            }
+            SetAddrMeta(mask, family);
+            info.netMaskList_.push_back(mask);
+        }
+        if (info.netMaskList_.size() != info.ipAddrList_.size()) {
+            info.netMaskList_.clear();
+        }
+    }
+    for (const auto &gateway : familyCfg.gatewayList_) {
+        AppendUsableGateway(info, family, gateway);
+    }
+    for (auto dns : familyCfg.dnsServers_) {
+        if (dns.address_.empty() || CommonUtils::GetAddrFamily(dns.address_) != family) {
+            continue;
+        }
+        SetAddrMeta(dns, family);
+        info.dnsServers_.push_back(dns);
+    }
+}
+
+void EthernetManagement::FillRuntimeIpInfo(IpInfo &info, int family, const NetLinkInfo &linkInfo,
+    const DhcpLeaseMeta *lease)
+{
+    for (const auto &addr : linkInfo.netAddrList_) {
+        if (CommonUtils::GetAddrFamily(addr.address_) != family) {
+            continue;
+        }
+        INetAddr item = addr;
+        SetAddrMeta(item, family);
+        info.ipAddrList_.push_back(item);
+        INetAddr mask;
+        mask.address_ = addr.netMask_.empty()
+            ? ((family == AF_INET6) ? CommonUtils::GetIpv6Prefix(DEFAULT_IPV6_MAX_ADDRESS, addr.prefixlen_)
+                                    : CommonUtils::GetMaskByLength(addr.prefixlen_))
+            : addr.netMask_;
+        if (!mask.address_.empty()) {
+            SetAddrMeta(mask, family);
+            info.netMaskList_.push_back(mask);
+        }
+    }
+    for (const auto &route : linkInfo.routeList_) {
+        AppendUsableGateway(info, family, route.gateway_);
+    }
+    for (auto dns : linkInfo.dnsList_) {
+        if (dns.address_.empty() || CommonUtils::GetAddrFamily(dns.address_) != family) {
+            continue;
+        }
+        SetAddrMeta(dns, family);
+        info.dnsServers_.push_back(dns);
+    }
+    FillLeaseMeta(info, family, lease);
+}
+
+void EthernetManagement::FillFamilyIpInfo(const std::string &iface, const IfaceConfigSnapshot &snapshot,
+    int family, IpInfo &info)
+{
+    info.mode_ = EthernetIpUtils::GetFamilyMode(snapshot.pair, family);
+    if (!snapshot.linkUp || EthernetIpUtils::IsFamilyStatic(info.mode_)) {
+        FillStaticIpInfo(info, family, snapshot.ifCfg->ipStatic_);
+        return;
+    }
+    DhcpLeaseMeta lease;
+    bool hasLease = false;
+    {
+        std::shared_lock<std::shared_mutex> lock(mutex_);
+        GetLeaseSnapshotLocked(iface, family, snapshot.generation, lease, hasLease);
+    }
+    FillRuntimeIpInfo(info, family, snapshot.linkInfo, hasLease ? &lease : nullptr);
 }
 
 int32_t EthernetManagement::UpdataEthernetConfig(EthernetDhcpCallback::DhcpResult &dhcpResult,
@@ -573,6 +1077,41 @@ int32_t EthernetManagement::GetDevInterfaceCfg(const std::string &iface, sptr<In
         return ETHERNET_ERR_DEVICE_INFORMATION_NOT_EXIST;
     }
     ifaceConfig = temp;
+    return NETMANAGER_EXT_SUCCESS;
+}
+
+int32_t EthernetManagement::GetDevEthernetIfaceConfig(const std::string &iface,
+    sptr<EthernetIfaceConfig> &ifaceConfig)
+{
+    IfaceConfigSnapshot snapshot;
+    {
+        std::shared_lock<std::shared_mutex> lock(mutex_);
+        auto fit = devs_.find(iface);
+        if (fit == devs_.end() || fit->second == nullptr) {
+            NETMGR_EXT_LOG_E("The iface[%{public}s] device does not exist", iface.c_str());
+            return ETHERNET_ERR_DEVICE_INFORMATION_NOT_EXIST;
+        }
+        const auto &devState = fit->second;
+        snapshot.ifCfg = devState->GetIfcfg();
+        if (snapshot.ifCfg == nullptr) {
+            NETMGR_EXT_LOG_E("The iface[%{public}s] device ifcfg is nullptr", iface.c_str());
+            return ETHERNET_ERR_DEVICE_INFORMATION_NOT_EXIST;
+        }
+        snapshot.linkUp = devState->GetLinkUp();
+        snapshot.generation = devState->GetConfigGeneration();
+        if (snapshot.linkUp && !devState->GetLinkInfo(snapshot.linkInfo)) {
+            snapshot.linkInfo = NetLinkInfo();
+        }
+    }
+    snapshot.pair = EthernetIpUtils::ResolveModePair(snapshot.ifCfg);
+    sptr<EthernetIfaceConfig> out = sptr<EthernetIfaceConfig>::MakeSptr();
+    if (out == nullptr) {
+        return NETMANAGER_EXT_ERR_INTERNAL;
+    }
+    out->iface_ = iface;
+    FillFamilyIpInfo(iface, snapshot, AF_INET, out->ipv4Info_);
+    FillFamilyIpInfo(iface, snapshot, AF_INET6, out->ipv6Info_);
+    ifaceConfig = out;
     return NETMANAGER_EXT_SUCCESS;
 }
 
@@ -841,6 +1380,7 @@ void EthernetManagement::DevInterfaceAdd(const std::string &devName)
     } else {
         sptr<InterfaceConfiguration> ifCfg = sptr<InterfaceConfiguration>::MakeSptr();
         ifCfg->mode_ = DHCP;
+        ifCfg->modeIpv6_ = DHCP;
         devState->RemoteRegisterNetSupplier();
         devState->SetIfcfg(ifCfg);
     }
@@ -861,6 +1401,10 @@ void EthernetManagement::DevInterfaceRemove(const std::string &devName)
         }
         devs_.erase(fitDev);
     }
+    netLinkConfigs_.erase(devName);
+    configsV4_.erase(devName);
+    configsV6_.erase(devName);
+    ClearLeaseMetaLocked(devName);
 }
 
 void EthernetManagement::GetDumpInfo(std::string &info)
@@ -885,6 +1429,12 @@ bool EthernetManagement::ModeInputCheck(IPSetMode origin, IPSetMode input)
         }
     }
     return true;
+}
+
+bool EthernetManagement::ModeInputCheck(const EthernetIpUtils::ModePair &origin,
+    const EthernetIpUtils::ModePair &input)
+{
+    return ModeInputCheck(origin.v4, input.v4) && ModeInputCheck(origin.v6, input.v6);
 }
 
 bool EthernetManagement::GetSysNodeValue(const std::string &nodePath, std::string &nodeVal)
@@ -1234,6 +1784,7 @@ void EthernetManagement::CleanupNetworkState()
     netLinkConfigs_.clear();
     configsV4_.clear();
     configsV6_.clear();
+    dhcpLeases_.clear();
 }
 #endif
 } // namespace NetManagerStandard

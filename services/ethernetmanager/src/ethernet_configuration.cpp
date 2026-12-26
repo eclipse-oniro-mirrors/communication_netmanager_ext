@@ -27,6 +27,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "ethernet_ip_utils.h"
 #include "net_manager_constants.h"
 #include "netmanager_base_common_utils.h"
 #include "netmgr_ext_log_wrapper.h"
@@ -56,6 +57,7 @@ constexpr int32_t USER_PATH_LEN = 25;
 constexpr const char *FILE_OBLIQUE_LINE = "/";
 constexpr const char *KEY_DEVICE = "DEVICE=";
 constexpr const char *KEY_BOOTPROTO = "BOOTPROTO=";
+constexpr const char *KEY_BOOTPROTO_IPV6 = "BOOTPROTO_IPV6=";
 constexpr const char *KEY_STATIC = "STATIC";
 constexpr const char *KEY_DHCP = "DHCP";
 constexpr const char *KEY_LAN_STATIC = "LAN_STATIC";
@@ -78,6 +80,7 @@ constexpr const char *ADDR_SEPARATOR = ",";
 constexpr const char *EXCLUSIONS_DELIMITER = ",";
 const std::regex IFACE_MATCH_PATTERM(IFACE_MATCH);
 constexpr const char *CONFIG_FILE_NAME = "etc/communication/netmanager_ext/ethernet_interfaces.json";
+constexpr const char CONFIG_KEY_ETH_MODE_IPV6[] = "modeIpv6";
 
 bool HasUsableNextHop(const INetAddr &nextHop)
 {
@@ -89,35 +92,89 @@ bool HasUsableNextHop(const INetAddr &nextHop)
            nextHop.address_ != DEFAULT_IPV6_ADDR;
 }
 
+void AppendDerivedGateways(const std::vector<INetAddr> &derivedGateways, std::vector<INetAddr> &gatewayList,
+    bool &hasIpv4Gateway, bool &hasIpv6Gateway)
+{
+    for (const auto &gateway : derivedGateways) {
+        if (!HasUsableNextHop(gateway)) {
+            continue;
+        }
+        int family = CommonUtils::GetAddrFamily(gateway.address_);
+        if (family == AF_INET) {
+            hasIpv4Gateway = true;
+        } else if (family == AF_INET6) {
+            hasIpv6Gateway = true;
+        }
+        gatewayList.push_back(gateway);
+    }
+}
+
 void FillStaticRouteAndGateway(const sptr<InterfaceConfiguration> &devCfg, const NetLinkInfo &devLinkInfo,
                                const std::vector<INetAddr> &derivedGateways,
                                const sptr<InterfaceConfiguration> &cfg)
 {
-    bool isStaticMode = (devCfg->mode_ == STATIC);
+    auto pair = EthernetIpUtils::ResolveModePair(devCfg);
     for (const auto &route : devLinkInfo.routeList_) {
-        if (isStaticMode && !HasUsableNextHop(route.gateway_)) {
+        int family = CommonUtils::GetAddrFamily(route.destination_.address_);
+        IPSetMode routeMode = EthernetIpUtils::GetFamilyMode(pair, family);
+        bool isStaticFamily = EthernetIpUtils::IsFamilyStatic(routeMode);
+        if (isStaticFamily && !HasUsableNextHop(route.gateway_)) {
             continue;
         }
         cfg->ipStatic_.routeList_.push_back(route.destination_);
     }
-    /* The gateway is derived from the routes of the link info. When none of the routes carries a usable
-     * next hop (for example a configuration damaged by the former route truncation) the stored gateway
-     * of this configuration is still the value the user entered, report it instead of nothing.
+    /* The gateway is derived from the routes of the link info. When none of the routes of a static family
+     * carries a usable next hop (for example a configuration damaged by the former route truncation), the
+     * stored gateway of that family is still the value the user entered, report it instead of nothing.
      */
     std::vector<INetAddr> gatewayList;
-    for (const auto &gateway : derivedGateways) {
-        if (HasUsableNextHop(gateway)) {
-            gatewayList.push_back(gateway);
-        }
-    }
-    if (isStaticMode && gatewayList.empty()) {
+    bool hasIpv4Gateway = false;
+    bool hasIpv6Gateway = false;
+    AppendDerivedGateways(derivedGateways, gatewayList, hasIpv4Gateway, hasIpv6Gateway);
+    auto appendStoredGateway = [&gatewayList, &devCfg](int family) {
         for (const auto &gateway : devCfg->ipStatic_.gatewayList_) {
-            if (HasUsableNextHop(gateway)) {
+            if (CommonUtils::GetAddrFamily(gateway.address_) != family || !HasUsableNextHop(gateway)) {
+                continue;
+            }
+            auto it = std::find_if(gatewayList.begin(), gatewayList.end(),
+                [&gateway](const INetAddr &item) { return item.address_ == gateway.address_; });
+            if (it == gatewayList.end()) {
                 gatewayList.push_back(gateway);
             }
         }
+    };
+    if (EthernetIpUtils::IsFamilyStatic(pair.v4) && !hasIpv4Gateway) {
+        appendStoredGateway(AF_INET);
+    }
+    if (EthernetIpUtils::IsFamilyStatic(pair.v6) && !hasIpv6Gateway) {
+        appendStoredGateway(AF_INET6);
     }
     cfg->ipStatic_.gatewayList_ = gatewayList;
+}
+
+bool ApplyJsonModeIpv6(const cJSON *jsonData, InterfaceConfiguration &config)
+{
+    cJSON *modeIpv6Item = cJSON_GetObjectItem(jsonData, CONFIG_KEY_ETH_MODE_IPV6);
+    if (modeIpv6Item == nullptr) {
+        return true;
+    }
+    if (cJSON_IsNumber(modeIpv6Item) == 0) {
+        NETMGR_EXT_LOG_E("ConvertJsonToConfiguration invalid modeIpv6");
+        return false;
+    }
+    int32_t rawV6 = modeIpv6Item->valueint;
+    if (rawV6 != MODE_IPV6_INHERIT &&
+        (rawV6 < static_cast<int32_t>(STATIC) || rawV6 > static_cast<int32_t>(LAN_DHCP))) {
+        NETMGR_EXT_LOG_E("ConvertJsonToConfiguration invalid modeIpv6 value[%{public}d]", rawV6);
+        return false;
+    }
+    auto pair = EthernetIpUtils::ResolveModePair(config.mode_, rawV6);
+    if (!EthernetIpUtils::ValidateModePair(pair)) {
+        NETMGR_EXT_LOG_E("ConvertJsonToConfiguration invalid modeIpv6 pair value[%{public}d]", rawV6);
+        return false;
+    }
+    config.modeIpv6_ = pair.v6;
+    return true;
 }
 } // namespace
 
@@ -283,6 +340,14 @@ sptr<InterfaceConfiguration> EthernetConfiguration::ConvertJsonToConfiguration(c
     StaticConfiguration::ExtractNetAddrBySeparator(dns, config->ipStatic_.dnsServers_);
     std::string routeMask = routeMaskItem->valuestring;
     ParserIfaceIpAndRoute(config, routeMask);
+    config->modeIpv6_ = config->mode_;
+    if (!ApplyJsonModeIpv6(jsonData, *config)) {
+        return nullptr;
+    }
+    auto pair = EthernetIpUtils::ResolveModePair(config);
+    StaticConfiguration v4 = EthernetIpUtils::FilterStaticByFamily(config->ipStatic_, AF_INET);
+    StaticConfiguration v6 = EthernetIpUtils::FilterStaticByFamily(config->ipStatic_, AF_INET6);
+    config->ipStatic_ = EthernetIpUtils::MergeStaticFamily(pair, v4, v6);
     return config;
 }
 
@@ -333,7 +398,8 @@ bool EthernetConfiguration::WriteUserConfiguration(const std::string &iface, spt
         return false;
     }
 
-    if (cfg->mode_ == STATIC || cfg->mode_ == LAN_STATIC) {
+    auto pair = EthernetIpUtils::ResolveModePair(cfg);
+    if (EthernetIpUtils::HasStaticFamily(pair)) {
         ParserIfaceIpAndRoute(cfg, std::string());
     }
 
@@ -459,7 +525,9 @@ sptr<InterfaceConfiguration> EthernetConfiguration::MakeInterfaceConfiguration(
         NETMGR_EXT_LOG_E("cfg new failed");
         return nullptr;
     }
-    cfg->mode_ = devCfg->mode_;
+    auto pair = EthernetIpUtils::ResolveModePair(devCfg);
+    cfg->mode_ = pair.v4;
+    cfg->modeIpv6_ = pair.v6;
     for (const auto &ipAddr : devLinkInfo.netAddrList_) {
         cfg->ipStatic_.ipAddrList_.push_back(ipAddr);
         auto family = CommonUtils::GetAddrFamily(ipAddr.address_);
@@ -636,6 +704,33 @@ void EthernetConfiguration::ParseBootProto(const std::string &fileContent, sptr<
     } else {
         cfg->mode_ = DHCP;
     }
+
+    IPSetMode v6Mode = cfg->mode_;
+    std::string::size_type posV6 = fileContent.find(KEY_BOOTPROTO_IPV6);
+    if (posV6 != std::string::npos) {
+        posV6 += strlen(KEY_BOOTPROTO_IPV6);
+        const auto &bootProtoV6 = fileContent.substr(posV6, fileContent.find(WRAP, posV6) - posV6);
+        IPSetMode parsedV6 = cfg->mode_;
+        bool validV6 = true;
+        if (bootProtoV6 == KEY_LAN_STATIC) {
+            parsedV6 = LAN_STATIC;
+        } else if (bootProtoV6 == KEY_LAN_DHCP) {
+            parsedV6 = LAN_DHCP;
+        } else if (bootProtoV6 == KEY_STATIC) {
+            parsedV6 = STATIC;
+        } else if (bootProtoV6 == KEY_DHCP) {
+            parsedV6 = DHCP;
+        } else {
+            validV6 = false;
+        }
+        if (validV6) {
+            auto pair = EthernetIpUtils::ResolveModePair(cfg->mode_, static_cast<int32_t>(parsedV6));
+            if (EthernetIpUtils::ValidateModePair(pair)) {
+                v6Mode = pair.v6;
+            }
+        }
+    }
+    cfg->modeIpv6_ = v6Mode;
 }
 
 void EthernetConfiguration::ParseStaticConfig(const std::string &fileContent, sptr<InterfaceConfiguration> cfg)
@@ -643,7 +738,8 @@ void EthernetConfiguration::ParseStaticConfig(const std::string &fileContent, sp
     if (cfg == nullptr) {
         return;
     }
-    if (cfg->mode_ != STATIC && cfg->mode_ != LAN_STATIC) {
+    auto pair = EthernetIpUtils::ResolveModePair(cfg);
+    if (!EthernetIpUtils::HasStaticFamily(pair)) {
         return;
     }
     std::string ipAddresses, netMasks, gateways, routes, routeMasks, dnsServers;
@@ -689,6 +785,10 @@ void EthernetConfiguration::ParseStaticConfig(const std::string &fileContent, sp
     StaticConfiguration::ExtractNetAddrBySeparator(netMasks, cfg->ipStatic_.netMaskList_);
     StaticConfiguration::ExtractNetAddrBySeparator(dnsServers, cfg->ipStatic_.dnsServers_);
     ParserIfaceIpAndRoute(cfg, routeMasks);
+
+    StaticConfiguration v4 = EthernetIpUtils::FilterStaticByFamily(cfg->ipStatic_, AF_INET);
+    StaticConfiguration v6 = EthernetIpUtils::FilterStaticByFamily(cfg->ipStatic_, AF_INET6);
+    cfg->ipStatic_ = EthernetIpUtils::MergeStaticFamily(pair, v4, v6);
 }
 
 void EthernetConfiguration::ParserFileHttpProxy(const std::string &fileContent, const sptr<InterfaceConfiguration> &cfg)
@@ -725,30 +825,31 @@ void EthernetConfiguration::ParserIfaceIpAndRoute(sptr<InterfaceConfiguration> &
         return;
     }
 
-    std::for_each(cfg->ipStatic_.netMaskList_.begin(), cfg->ipStatic_.netMaskList_.end(), [&cfg](const auto &netMask) {
-        auto maskFamily = CommonUtils::GetAddrFamily(netMask.address_);
-        for (auto &ipAddr : cfg->ipStatic_.ipAddrList_) {
-            if (maskFamily != CommonUtils::GetAddrFamily(ipAddr.address_)) {
-                continue;
-            }
-            ipAddr.netMask_ = netMask.address_;
-            ipAddr.prefixlen_ =
-	    (maskFamily == AF_INET6) ? static_cast<uint32_t>(CommonUtils::Ipv6PrefixLen(netMask.address_))
-                                     : static_cast<uint32_t>(CommonUtils::Ipv4PrefixLen(netMask.address_));
-            break;
-        }
-    });
+    EthernetIpUtils::PairMaskByFamily(cfg->ipStatic_, AF_INET, false);
+    EthernetIpUtils::PairMaskByFamily(cfg->ipStatic_, AF_INET6, false);
 
+    size_t v4RouteIndex = 0;
+    size_t v6RouteIndex = 0;
     for (const auto &routeMask : CommonUtils::Split(rootNetMask, ADDR_SEPARATOR)) {
         auto maskFamily = CommonUtils::GetAddrFamily(routeMask);
+        if (maskFamily != AF_INET && maskFamily != AF_INET6) {
+            continue;
+        }
+        auto &targetIndex = (maskFamily == AF_INET6) ? v6RouteIndex : v4RouteIndex;
+        size_t currentIndex = 0;
         for (auto &route : cfg->ipStatic_.routeList_) {
             if (maskFamily != CommonUtils::GetAddrFamily(route.address_)) {
                 continue;
             }
-            route.prefixlen_ = (maskFamily == AF_INET6) ? static_cast<uint32_t>(CommonUtils::Ipv6PrefixLen(routeMask))
-                                                        : static_cast<uint32_t>(CommonUtils::Ipv4PrefixLen(routeMask));
-            break;
+            if (currentIndex == targetIndex) {
+                route.prefixlen_ = (maskFamily == AF_INET6)
+                    ? static_cast<uint32_t>(CommonUtils::Ipv6PrefixLen(routeMask))
+                    : static_cast<uint32_t>(CommonUtils::Ipv4PrefixLen(routeMask));
+                break;
+            }
+            ++currentIndex;
         }
+        ++targetIndex;
     }
 }
 
@@ -775,21 +876,28 @@ void EthernetConfiguration::GenCfgContent(const std::string &iface, sptr<Interfa
     }
     std::string().swap(fileContent);
     fileContent = fileContent + KEY_DEVICE + iface + WRAP;
-    std::string mode = GetIfaceMode(cfg->mode_);
+    auto pair = EthernetIpUtils::ResolveModePair(cfg);
+    std::string mode = GetIfaceMode(pair.v4);
     fileContent = fileContent + KEY_BOOTPROTO + mode + WRAP;
-    if (cfg->mode_ == STATIC || cfg->mode_ == LAN_STATIC) {
-        std::string ipAddresses = AccumulateNetAddress(cfg->ipStatic_.ipAddrList_);
-        std::string netMasks = AccumulateNetAddress(cfg->ipStatic_.netMaskList_);
-        std::string gateways = AccumulateNetAddress(cfg->ipStatic_.gatewayList_);
-        std::string routes = AccumulateNetAddress(cfg->ipStatic_.routeList_);
+    if (pair.v6 != pair.v4) {
+        fileContent = fileContent + KEY_BOOTPROTO_IPV6 + GetIfaceMode(pair.v6) + WRAP;
+    }
+    if (EthernetIpUtils::HasStaticFamily(pair)) {
+        StaticConfiguration v4 = EthernetIpUtils::FilterStaticByFamily(cfg->ipStatic_, AF_INET);
+        StaticConfiguration v6 = EthernetIpUtils::FilterStaticByFamily(cfg->ipStatic_, AF_INET6);
+        StaticConfiguration emitted = EthernetIpUtils::MergeStaticFamily(pair, v4, v6);
+        std::string ipAddresses = AccumulateNetAddress(emitted.ipAddrList_);
+        std::string netMasks = AccumulateNetAddress(emitted.netMaskList_);
+        std::string gateways = AccumulateNetAddress(emitted.gatewayList_);
+        std::string routes = AccumulateNetAddress(emitted.routeList_);
         std::string routeMasks =
-            std::accumulate(cfg->ipStatic_.routeList_.begin(), cfg->ipStatic_.routeList_.end(), std::string(),
+            std::accumulate(emitted.routeList_.begin(), emitted.routeList_.end(), std::string(),
                             [](const std::string &routeMask, const INetAddr &iter) {
                                 auto family = CommonUtils::GetAddrFamily(iter.address_);
                                 std::string mask = (family == AF_INET6) ? DEFAULT_IPV6_ADDR : DEFAULT_IPV4_ADDR;
                                 return routeMask.empty() ? routeMask + mask : (routeMask + ADDR_SEPARATOR + mask);
                             });
-        std::string dnsServers = AccumulateNetAddress(cfg->ipStatic_.dnsServers_);
+        std::string dnsServers = AccumulateNetAddress(emitted.dnsServers_);
 
         fileContent = fileContent + KEY_IPADDR + ipAddresses + WRAP;
         fileContent = fileContent + KEY_NETMASK + netMasks + WRAP;
