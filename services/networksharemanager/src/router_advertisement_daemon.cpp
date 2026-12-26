@@ -15,6 +15,7 @@
 
 #include "net_manager_constants.h"
 #include "router_advertisement_daemon.h"
+#include <algorithm>
 #include <csignal>
 #include <net/if.h>
 #include <sys/time.h>
@@ -102,6 +103,7 @@ int32_t RouterAdvertisementDaemon::StartRa()
         NETMGR_EXT_LOG_E("StartRa fail due to socket");
         return NETMANAGER_EXT_ERR_PARAMETER_ERROR;
     }
+    ResetRsResponseBudget();
     stopRaThread_ = false;
     recvRsThread_ = std::thread([this]() {
         RunRecvRsThread();
@@ -225,23 +227,76 @@ void RouterAdvertisementDaemon::ProcessSendRaPacket()
     ResetRaRetryInterval();
 }
 
+bool RouterAdvertisementDaemon::IsValidRouterSolicitation(const uint8_t *data, ssize_t len) const
+{
+    if (data == nullptr || len < static_cast<ssize_t>(ICMPV6_RS_MIN_LENGTH))
+    {
+        return false;
+    }
+    if (data[0] != ICMPV6_ND_ROUTER_SOLICIT_TYPE || data[1] != 0)
+    {
+        return false;
+    }
+    return true;
+}
+
+bool RouterAdvertisementDaemon::ShouldRespondToSolicitation(const sockaddr_in6 &solicitor, const uint8_t *data,
+                                                            ssize_t len)
+{
+    if (solicitor.sin6_family != AF_INET6 || !IsValidRouterSolicitation(data, len))
+    {
+        return false;
+    }
+    return ConsumeRsResponseBudget();
+}
+
+void RouterAdvertisementDaemon::ResetRsResponseBudget()
+{
+    rsResponseTokens_ = static_cast<int64_t>(MAX_RS_RESPONSE_BURST);
+    rsLastRefillTime_ = std::chrono::steady_clock::now();
+}
+
+bool RouterAdvertisementDaemon::ConsumeRsResponseBudget()
+{
+    auto now = std::chrono::steady_clock::now();
+    auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - rsLastRefillTime_).count();
+    if (elapsedMs >= RS_RESPONSE_REFILL_INTERVAL_MS)
+    {
+        int64_t tokensToAdd = elapsedMs / RS_RESPONSE_REFILL_INTERVAL_MS;
+        rsResponseTokens_ = std::min<int64_t>(static_cast<int64_t>(MAX_RS_RESPONSE_BURST),
+                                              rsResponseTokens_ + tokensToAdd);
+        rsLastRefillTime_ += std::chrono::milliseconds(tokensToAdd * RS_RESPONSE_REFILL_INTERVAL_MS);
+    }
+    if (rsResponseTokens_ <= 0)
+    {
+        return false;
+    }
+    rsResponseTokens_--;
+    return true;
+}
+
 void RouterAdvertisementDaemon::RunRecvRsThread()
 {
     NETMGR_EXT_LOG_I("Start to receive Rs thread, socket[%{public}d]", socket_);
     sockaddr_in6 solicitor = {};
     uint8_t solicitation[IPV6_MIN_MTU] = {};
-    socklen_t sendLen = sizeof(solicitation);
     while (IsSocketValid() && !stopRaThread_) {
         if (memset_s(solicitation, sizeof(solicitation), 0, sizeof(solicitation)) != EOK) {
             break;
         }
+        socklen_t sendLen = sizeof(solicitor);
         auto rval =
             recvfrom(socket_, solicitation, IPV6_MIN_MTU, 0, reinterpret_cast<sockaddr *>(&solicitor), &sendLen);
         if (rval <= 0 && errno != EAGAIN && errno != EINTR) {
             NETMGR_EXT_LOG_E("recvfrom failed, rval[%{public}zd], errno[%{public}d]", rval, errno);
             break;
         }
-        if (solicitation[0] != ICMPV6_ND_ROUTER_SOLICIT_TYPE) {
+        if (rval <= 0)
+        {
+            continue;
+        }
+        if (!ShouldRespondToSolicitation(solicitor, solicitation, rval))
+        {
             continue;
         }
         {

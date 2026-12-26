@@ -21,6 +21,7 @@
 #include <any>
 #include <arpa/inet.h>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <iostream>
@@ -67,6 +68,9 @@ constexpr uint8_t ND_OPTION_SLLA_TYPE = 1;
 constexpr uint8_t ND_OPTION_PIO_TYPE = 3;
 constexpr uint8_t ND_OPTION_MTU_TYPE = 5;
 constexpr uint8_t ND_OPTION_RDNSS_TYPE = 25;
+constexpr uint32_t ICMPV6_RS_MIN_LENGTH = 8;
+constexpr uint32_t MAX_RS_RESPONSE_BURST = 5;
+constexpr int64_t RS_RESPONSE_REFILL_INTERVAL_MS = 1000;
 
 #pragma pack(1)
 struct Icmpv6HeadSt {
@@ -125,6 +129,10 @@ private:
     void CloseRaSocket();
     void RunRecvRsThread();
     void HupRaThread();
+    bool IsValidRouterSolicitation(const uint8_t *data, ssize_t len) const;
+    bool ShouldRespondToSolicitation(const sockaddr_in6 &solicitor, const uint8_t *data, ssize_t len);
+    void ResetRsResponseBudget();
+    bool ConsumeRsResponseBudget();
     bool MaybeSendRa(sockaddr_in6 &ra);
     void ResetRaRetryInterval();
     bool AssembleRaLocked();
@@ -140,6 +148,8 @@ private:
     ffrt::mutex mutex_;
     std::thread recvRsThread_;
     uint8_t sendRaTimes_ = 1;
+    int64_t rsResponseTokens_ = static_cast<int64_t>(MAX_RS_RESPONSE_BURST);
+    std::chrono::steady_clock::time_point rsLastRefillTime_ = std::chrono::steady_clock::now();
     std::atomic<bool> stopRaThread_{false};
     uint8_t raPacket_[IPV6_MIN_MTU] = {};
     uint16_t raPacketLength_ = 0;
