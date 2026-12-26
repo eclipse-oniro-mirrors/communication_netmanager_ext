@@ -15,9 +15,14 @@
 
 #include "js_vpn_extension.h"
 
+#include <atomic>
+
 #include "ability_handler.h"
 #include "ability_info.h"
 #include "configuration_utils.h"
+#ifdef NETWORKKIT_API_METRICS_ENABLE
+#include "histogram_plugin_macros.h"
+#endif
 #include "hitrace_meter.h"
 #include "hilog_wrapper.h"
 #include "js_extension_common.h"
@@ -47,21 +52,37 @@ namespace {
 constexpr size_t ARGC_ONE = 1;
 constexpr size_t ARGC_TWO = 2;
 constexpr uint32_t UID_NET_MANAGER = 1099;
+#ifdef NETWORKKIT_API_METRICS_ENABLE
+constexpr int32_t HISTOGRAM_BOOLEAN_COUNTS = 1;
+#endif
 }
 
 namespace {
+template<typename T>
+struct OneShotCallbackContext {
+    AppExecFwk::AbilityTransactionCallbackInfo<T> *callbackInfo {nullptr};
+    std::atomic<bool> consumed {false};
+};
+
 napi_value PromiseCallback(napi_env env, napi_callback_info info)
 {
     void *data = nullptr;
     NAPI_CALL_NO_THROW(napi_get_cb_info(env, info, nullptr, nullptr, nullptr, &data), nullptr);
-    auto *callbackInfo = static_cast<AppExecFwk::AbilityTransactionCallbackInfo<> *>(data);
-    if (callbackInfo == nullptr) {
-        HILOG_WARN("callbackInfo nullptr.");
+    auto *context = static_cast<OneShotCallbackContext<void> *>(data);
+    if (context == nullptr) {
+        HILOG_WARN("callbackContext nullptr.");
         return nullptr;
     }
-    callbackInfo->Call();
-    AppExecFwk::AbilityTransactionCallbackInfo<>::Destroy(callbackInfo);
-    data = nullptr;
+    if (context->consumed.exchange(true)) {
+        NETMGR_EXT_LOG_W("PromiseCallback already consumed, ignored.");
+        return nullptr;
+    }
+    auto *callbackInfo = context->callbackInfo;
+    context->callbackInfo = nullptr;
+    if (callbackInfo != nullptr) {
+        callbackInfo->Call();
+        AppExecFwk::AbilityTransactionCallbackInfo<>::Destroy(callbackInfo);
+    }
     return nullptr;
 }
 
@@ -72,18 +93,25 @@ napi_value OnConnectPromiseCallback(napi_env env, napi_callback_info info)
     size_t argc = ARGC_MAX_COUNT;
     napi_value argv[ARGC_MAX_COUNT] = {nullptr};
     NAPI_CALL_NO_THROW(napi_get_cb_info(env, info, &argc, argv, nullptr, &data), nullptr);
-    auto *callbackInfo = static_cast<AppExecFwk::AbilityTransactionCallbackInfo<sptr<IRemoteObject>> *>(data);
+    auto *context = static_cast<OneShotCallbackContext<sptr<IRemoteObject>> *>(data);
+    if (context == nullptr) {
+        HILOG_WARN("callbackContext nullptr.");
+        return nullptr;
+    }
+    if (context->consumed.exchange(true)) {
+        NETMGR_EXT_LOG_W("OnConnectPromiseCallback already consumed, ignored.");
+        return nullptr;
+    }
     sptr<IRemoteObject> vpn = nullptr;
     if (argc > 0) {
         vpn = NAPI_ohos_rpc_getNativeRemoteObject(env, argv[0]);
     }
-    if (callbackInfo == nullptr) {
-        HILOG_WARN("callbackInfo nullptr.");
-        return nullptr;
+    auto *callbackInfo = context->callbackInfo;
+    context->callbackInfo = nullptr;
+    if (callbackInfo != nullptr) {
+        callbackInfo->Call(vpn);
+        AppExecFwk::AbilityTransactionCallbackInfo<sptr<IRemoteObject>>::Destroy(callbackInfo);
     }
-    callbackInfo->Call(vpn);
-    AppExecFwk::AbilityTransactionCallbackInfo<sptr<IRemoteObject>>::Destroy(callbackInfo);
-    data = nullptr;
     NETMGR_EXT_LOG_D("end");
     return nullptr;
 }
@@ -278,6 +306,9 @@ void JsVpnExtension::BindContext(napi_env env, napi_value obj)
 
 void JsVpnExtension::OnStart(const AAFwk::Want &want)
 {
+    #ifdef NETWORKKIT_API_METRICS_ENABLE
+    HISTOGRAM_BOOLEAN("NetworkKit.APINet.onCreate", HISTOGRAM_BOOLEAN_COUNTS);
+    #endif
     Extension::OnStart(want);
     NETMGR_EXT_LOG_I("call");
 
@@ -305,6 +336,9 @@ void JsVpnExtension::OnStart(const AAFwk::Want &want)
 
 void JsVpnExtension::OnStop()
 {
+    #ifdef NETWORKKIT_API_METRICS_ENABLE
+    HISTOGRAM_BOOLEAN("NetworkKit.APINet.onDestroy", HISTOGRAM_BOOLEAN_COUNTS);
+    #endif
     VpnExtension::OnStop();
     NETMGR_EXT_LOG_I("call");
     CallObjectMethod("onDestroy");
@@ -336,8 +370,8 @@ sptr<IRemoteObject> JsVpnExtension::OnConnect(const AAFwk::Want &want,
     napi_env env = jsRuntime_.GetNapiEnv();
     napi_value result = CallOnConnect(want);
     // LCOV_EXCL_START
-    if ((NapiUtils::GetValueType(env, result) == napi_undefined || NapiUtils::GetValueType(env, result) == napi_null)
-        && want.GetIntParam(Want::PARAM_RESV_CALLER_UID, -1) == UID_NET_MANAGER) {
+    if (NapiUtils::GetValueType(env, result) == napi_undefined &&
+        want.GetIntParam(Want::PARAM_RESV_CALLER_UID, -1) == UID_NET_MANAGER) {
         return static_cast<sptr<IRemoteObject>>(new IPCObjectStub());
     }
     // LCOV_EXCL_STOP
@@ -369,9 +403,26 @@ sptr<IRemoteObject> JsVpnExtension::OnConnect(const AAFwk::Want &want,
             NETMGR_EXT_LOG_E("CallPromise, property then is not callable");
             break;
         }
+        auto *context = new (std::nothrow) OneShotCallbackContext<sptr<IRemoteObject>>();
+        if (context == nullptr) {
+            NETMGR_EXT_LOG_E("new callback context failed.");
+            break;
+        }
+        context->callbackInfo = callbackInfo;
         napi_value promiseCallback = nullptr;
-        napi_create_function(env, "promiseCallback", strlen("promiseCallback"),
-            OnConnectPromiseCallback, callbackInfo, &promiseCallback);
+        napi_status status = napi_create_function(env, "promiseCallback", strlen("promiseCallback"),
+            OnConnectPromiseCallback, context, &promiseCallback);
+        if (status != napi_ok) {
+            NETMGR_EXT_LOG_E("create promiseCallback failed.");
+            delete context;
+            break;
+        }
+        if (napi_add_finalizer(env, promiseCallback, context,
+            [](napi_env, void *userData, void *) {
+                delete static_cast<OneShotCallbackContext<sptr<IRemoteObject>> *>(userData);
+            }, nullptr, nullptr) != napi_ok) {
+            NETMGR_EXT_LOG_E("add finalizer failed, context kept as tombstone.");
+        }
         napi_value argv[1] = { promiseCallback };
         napi_call_function(env, result, then, 1, argv, nullptr);
         callResult = true;
@@ -592,9 +643,26 @@ bool JsVpnExtension::CallPromise(napi_value result, AppExecFwk::AbilityTransacti
         return false;
     }
     HandleScope handleScope(jsRuntime_);
+    auto *context = new (std::nothrow) OneShotCallbackContext<void>();
+    if (context == nullptr) {
+        NETMGR_EXT_LOG_E("CallPromise, new callback context failed.");
+        return false;
+    }
+    context->callbackInfo = callbackInfo;
     napi_value promiseCallback = nullptr;
-    napi_create_function(env, "promiseCallback", strlen("promiseCallback"), PromiseCallback,
-        callbackInfo, &promiseCallback);
+    napi_status status = napi_create_function(env, "promiseCallback", strlen("promiseCallback"),
+        PromiseCallback, context, &promiseCallback);
+    if (status != napi_ok) {
+        NETMGR_EXT_LOG_E("CallPromise, create promiseCallback failed.");
+        delete context;
+        return false;
+    }
+    if (napi_add_finalizer(env, promiseCallback, context,
+        [](napi_env, void *userData, void *) {
+            delete static_cast<OneShotCallbackContext<void> *>(userData);
+        }, nullptr, nullptr) != napi_ok) {
+        NETMGR_EXT_LOG_E("CallPromise, add finalizer failed, context kept as tombstone.");
+    }
     napi_value argv[1] = { promiseCallback };
     napi_call_function(env, result, then, 1, argv, nullptr);
     NETMGR_EXT_LOG_D("end");
