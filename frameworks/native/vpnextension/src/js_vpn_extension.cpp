@@ -409,7 +409,7 @@ sptr<IRemoteObject> JsVpnExtension::OnConnect(const AAFwk::Want &want,
             [](napi_env, void *userData, void *) {
                 delete static_cast<OneShotCallbackContext<sptr<IRemoteObject>> *>(userData);
             }, nullptr, nullptr) != napi_ok) {
-            NETMGR_EXT_LOG_E("add finalizer failed, context kept as tombstone.");
+            NETMGR_EXT_LOG_E("add finalizer failed.");
         }
         napi_value argv[1] = { promiseCallback };
         napi_call_function(env, result, then, 1, argv, nullptr);
