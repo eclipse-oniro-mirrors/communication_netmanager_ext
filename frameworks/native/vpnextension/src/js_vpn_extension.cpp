@@ -20,9 +20,6 @@
 #include "ability_handler.h"
 #include "ability_info.h"
 #include "configuration_utils.h"
-#ifdef NETWORKKIT_API_METRICS_ENABLE
-#include "histogram_plugin_macros.h"
-#endif
 #include "hitrace_meter.h"
 #include "hilog_wrapper.h"
 #include "js_extension_common.h"
@@ -52,9 +49,6 @@ namespace {
 constexpr size_t ARGC_ONE = 1;
 constexpr size_t ARGC_TWO = 2;
 constexpr uint32_t UID_NET_MANAGER = 1099;
-#ifdef NETWORKKIT_API_METRICS_ENABLE
-constexpr int32_t HISTOGRAM_BOOLEAN_COUNTS = 1;
-#endif
 }
 
 namespace {
@@ -306,9 +300,6 @@ void JsVpnExtension::BindContext(napi_env env, napi_value obj)
 
 void JsVpnExtension::OnStart(const AAFwk::Want &want)
 {
-    #ifdef NETWORKKIT_API_METRICS_ENABLE
-    HISTOGRAM_BOOLEAN("NetworkKit.APINet.onCreate", HISTOGRAM_BOOLEAN_COUNTS);
-    #endif
     Extension::OnStart(want);
     NETMGR_EXT_LOG_I("call");
 
@@ -336,9 +327,6 @@ void JsVpnExtension::OnStart(const AAFwk::Want &want)
 
 void JsVpnExtension::OnStop()
 {
-    #ifdef NETWORKKIT_API_METRICS_ENABLE
-    HISTOGRAM_BOOLEAN("NetworkKit.APINet.onDestroy", HISTOGRAM_BOOLEAN_COUNTS);
-    #endif
     VpnExtension::OnStop();
     NETMGR_EXT_LOG_I("call");
     CallObjectMethod("onDestroy");
