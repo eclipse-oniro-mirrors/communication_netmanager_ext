@@ -13,8 +13,11 @@
  * limitations under the License.
  */
 
+#include <array>
+#include <chrono>
 #include <gtest/gtest.h>
 #include <net/if.h>
+#include <sys/time.h>
 #ifdef GTEST_API_
 #define private public
 #define protected public
@@ -565,6 +568,119 @@ HWTEST_F(RouterAdvertisementDaemonTest, MaybeSendRaTest003, TestSize.Level1)
     routerAdvertiseDaemon->socket_ = -1;
     auto ret = routerAdvertiseDaemon->MaybeSendRa(dest);
     EXPECT_FALSE(ret);
+}
+
+/**
+ * @tc.name: IsValidRouterSolicitationTest
+ * @tc.desc: Test RouterAdvertisementDaemon validates RS type, code and minimum length.
+ * @tc.type: FUNC
+ */
+HWTEST_F(RouterAdvertisementDaemonTest, IsValidRouterSolicitationTest, TestSize.Level1)
+{
+    auto routerAdvertiseDaemon = std::make_shared<RouterAdvertisementDaemon>();
+    std::array<uint8_t, ICMPV6_RS_MIN_LENGTH> valid = {ICMPV6_ND_ROUTER_SOLICIT_TYPE, 0, 0, 0, 0, 0, 0, 0};
+    EXPECT_TRUE(routerAdvertiseDaemon->IsValidRouterSolicitation(valid.data(), valid.size()));
+    EXPECT_FALSE(routerAdvertiseDaemon->IsValidRouterSolicitation(nullptr, valid.size()));
+    EXPECT_FALSE(routerAdvertiseDaemon->IsValidRouterSolicitation(valid.data(), valid.size() - 1));
+    auto wrongType = valid;
+    wrongType[0] = ICMPV6_ND_ROUTER_ADVERT_TYPE;
+    EXPECT_FALSE(routerAdvertiseDaemon->IsValidRouterSolicitation(wrongType.data(), wrongType.size()));
+    auto wrongCode = valid;
+    wrongCode[1] = 1;
+    EXPECT_FALSE(routerAdvertiseDaemon->IsValidRouterSolicitation(wrongCode.data(), wrongCode.size()));
+}
+
+/**
+ * @tc.name: ConsumeRsResponseBudgetTest
+ * @tc.desc: Test RouterAdvertisementDaemon limits RS-triggered RA responses by burst budget.
+ * @tc.type: FUNC
+ */
+HWTEST_F(RouterAdvertisementDaemonTest, ConsumeRsResponseBudgetTest, TestSize.Level1)
+{
+    auto routerAdvertiseDaemon = std::make_shared<RouterAdvertisementDaemon>();
+    routerAdvertiseDaemon->ResetRsResponseBudget();
+    uint32_t accepted = 0;
+    for (uint32_t i = 0; i < MAX_RS_RESPONSE_BURST + 2; ++i) {
+        if (routerAdvertiseDaemon->ConsumeRsResponseBudget()) {
+            accepted++;
+        }
+    }
+    EXPECT_EQ(accepted, MAX_RS_RESPONSE_BURST);
+}
+
+HWTEST_F(RouterAdvertisementDaemonTest, ConsumeRsResponseBudgetRefillTest, TestSize.Level1)
+{
+    auto routerAdvertiseDaemon = std::make_shared<RouterAdvertisementDaemon>();
+    routerAdvertiseDaemon->ResetRsResponseBudget();
+    routerAdvertiseDaemon->rsResponseTokens_ = 0;
+    routerAdvertiseDaemon->rsLastRefillTime_ = std::chrono::steady_clock::now() -
+        std::chrono::milliseconds(MAX_RS_RESPONSE_BURST * RS_RESPONSE_REFILL_INTERVAL_MS);
+    EXPECT_TRUE(routerAdvertiseDaemon->ConsumeRsResponseBudget());
+    EXPECT_EQ(routerAdvertiseDaemon->rsResponseTokens_, MAX_RS_RESPONSE_BURST - 1);
+
+    routerAdvertiseDaemon->rsResponseTokens_ = MAX_RS_RESPONSE_BURST;
+    routerAdvertiseDaemon->rsLastRefillTime_ = std::chrono::steady_clock::now() -
+        std::chrono::milliseconds(RS_RESPONSE_REFILL_INTERVAL_MS);
+    EXPECT_TRUE(routerAdvertiseDaemon->ConsumeRsResponseBudget());
+    EXPECT_EQ(routerAdvertiseDaemon->rsResponseTokens_, MAX_RS_RESPONSE_BURST - 1);
+}
+
+HWTEST_F(RouterAdvertisementDaemonTest, ShouldRespondToSolicitationTest, TestSize.Level1)
+{
+    auto routerAdvertiseDaemon = std::make_shared<RouterAdvertisementDaemon>();
+    std::array<uint8_t, ICMPV6_RS_MIN_LENGTH> valid = {ICMPV6_ND_ROUTER_SOLICIT_TYPE, 0, 0, 0, 0, 0, 0, 0};
+    sockaddr_in6 solicitor = {};
+    solicitor.sin6_family = AF_UNIX;
+    EXPECT_FALSE(routerAdvertiseDaemon->ShouldRespondToSolicitation(solicitor, valid.data(), valid.size()));
+    solicitor.sin6_family = AF_INET6;
+    EXPECT_FALSE(routerAdvertiseDaemon->ShouldRespondToSolicitation(solicitor, nullptr, valid.size()));
+    routerAdvertiseDaemon->ResetRsResponseBudget();
+    routerAdvertiseDaemon->rsResponseTokens_ = 0;
+    EXPECT_FALSE(routerAdvertiseDaemon->ShouldRespondToSolicitation(solicitor, valid.data(), valid.size()));
+    routerAdvertiseDaemon->ResetRsResponseBudget();
+    EXPECT_TRUE(routerAdvertiseDaemon->ShouldRespondToSolicitation(solicitor, valid.data(), valid.size()));
+}
+
+HWTEST_F(RouterAdvertisementDaemonTest, RunRecvRsThreadTest, TestSize.Level1)
+{
+    auto routerAdvertiseDaemon = std::make_shared<RouterAdvertisementDaemon>();
+    int32_t recvFd = socket(AF_INET6, SOCK_DGRAM, 0);
+    ASSERT_GE(recvFd, 0);
+    sockaddr_in6 bindAddr = {};
+    bindAddr.sin6_family = AF_INET6;
+    bindAddr.sin6_addr = in6addr_loopback;
+    bindAddr.sin6_port = 0;
+    ASSERT_EQ(bind(recvFd, reinterpret_cast<sockaddr *>(&bindAddr), sizeof(bindAddr)), 0);
+    socklen_t addrLen = sizeof(bindAddr);
+    ASSERT_EQ(getsockname(recvFd, reinterpret_cast<sockaddr *>(&bindAddr), &addrLen), 0);
+    timeval timeout = {};
+    timeout.tv_usec = 10000;
+    ASSERT_EQ(setsockopt(recvFd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)), 0);
+    routerAdvertiseDaemon->socket_ = recvFd;
+    routerAdvertiseDaemon->raParams_ = std::make_shared<RaParams>();
+    routerAdvertiseDaemon->ResetRsResponseBudget();
+    routerAdvertiseDaemon->rsResponseTokens_ = 1;
+    routerAdvertiseDaemon->stopRaThread_ = false;
+
+    int32_t sendFd = socket(AF_INET6, SOCK_DGRAM, 0);
+    ASSERT_GE(sendFd, 0);
+    std::thread recvThread([routerAdvertiseDaemon]() {
+        routerAdvertiseDaemon->RunRecvRsThread();
+    });
+    uint8_t shortRs[1] = {ICMPV6_ND_ROUTER_SOLICIT_TYPE};
+    ASSERT_EQ(sendto(sendFd, shortRs, sizeof(shortRs), 0, reinterpret_cast<sockaddr *>(&bindAddr), sizeof(bindAddr)),
+        static_cast<ssize_t>(sizeof(shortRs)));
+    std::array<uint8_t, ICMPV6_RS_MIN_LENGTH> validRs = {ICMPV6_ND_ROUTER_SOLICIT_TYPE, 0, 0, 0, 0, 0, 0, 0};
+    ASSERT_EQ(sendto(sendFd, validRs.data(), validRs.size(), 0, reinterpret_cast<sockaddr *>(&bindAddr),
+        sizeof(bindAddr)), static_cast<ssize_t>(validRs.size()));
+    ASSERT_EQ(sendto(sendFd, validRs.data(), validRs.size(), 0, reinterpret_cast<sockaddr *>(&bindAddr),
+        sizeof(bindAddr)), static_cast<ssize_t>(validRs.size()));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    routerAdvertiseDaemon->stopRaThread_ = true;
+    recvThread.join();
+    close(sendFd);
+    EXPECT_EQ(routerAdvertiseDaemon->socket_, -1);
+    EXPECT_EQ(routerAdvertiseDaemon->raParams_, nullptr);
 }
 } // namespace NetManagerStandard
 } // namespace OHOS
