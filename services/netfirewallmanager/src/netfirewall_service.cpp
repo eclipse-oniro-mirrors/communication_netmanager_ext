@@ -37,6 +37,7 @@
 #include "bundle_mgr_interface.h"
 #include "iservice_registry.h"
 #include "nettrafficfilter_nfqueue_core.h"
+#include "packet_capture_session_manager.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -977,6 +978,45 @@ int32_t NetFirewallService::GetTproxyFd(const std::string& redirectorId, int32_t
         NETMGR_EXT_LOG_E("GetTproxyFd failed, ret: %{public}d", ret);
     }
     return ret;
+}
+
+int32_t NetFirewallService::CaptureSessionCreate(const NetsysNative::CaptureSessionConfig &config,
+    const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey, int32_t &ringbufFd)
+{
+    const int32_t callingUid = IPCSkeleton::GetCallingUid();
+    if (callingUid < 0) {
+        NETMGR_EXT_LOG_E("CaptureSessionCreate invalid calling uid: %{public}d", callingUid);
+        return NETMANAGER_ERR_INVALID_PARAMETER;
+    }
+    return PacketCaptureSessionManager::GetInstance().CreateSession(config, clientToken, clientSessionKey,
+        static_cast<uint32_t>(callingUid), ringbufFd);
+}
+
+int32_t NetFirewallService::CaptureConfigUpdate(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey,
+    const NetsysNative::CaptureSessionConfig &config)
+{
+    return PacketCaptureSessionManager::GetInstance().UpdateConfig(clientToken, clientSessionKey, config);
+}
+
+int32_t NetFirewallService::CaptureSessionDestroy(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey)
+{
+    return PacketCaptureSessionManager::GetInstance().DestroySession(clientToken, clientSessionKey);
+}
+
+int32_t NetFirewallService::CaptureStart(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey)
+{
+    return PacketCaptureSessionManager::GetInstance().Start(clientToken, clientSessionKey);
+}
+
+int32_t NetFirewallService::CaptureStop(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey)
+{
+    return PacketCaptureSessionManager::GetInstance().Stop(clientToken, clientSessionKey);
+}
+
+int32_t NetFirewallService::CaptureGetStats(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey,
+    NetsysNative::CaptureStats &stats)
+{
+    return PacketCaptureSessionManager::GetInstance().GetStats(clientToken, clientSessionKey, stats);
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

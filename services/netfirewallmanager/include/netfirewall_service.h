@@ -255,6 +255,41 @@ public:
      * Get UDP transparent listening socket fd of redirector
      */
     int32_t GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd) override;
+
+    /**
+     * Create a packet capture session with a complete filter and its ring buffer.
+     */
+    int32_t CaptureSessionCreate(const NetsysNative::CaptureSessionConfig &config,
+        const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey, int32_t &ringbufFd) override;
+
+    /**
+     * Update the configuration of an existing packet capture session.
+     */
+    int32_t CaptureConfigUpdate(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey,
+        const NetsysNative::CaptureSessionConfig &config) override;
+
+    /**
+     * Destroy a packet capture session and release its ring buffer.
+     */
+    int32_t CaptureSessionDestroy(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey) override;
+
+    /**
+     * Start capturing: attach the session ring buffer to the capture data plane.
+     */
+    int32_t CaptureStart(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey) override;
+
+    /**
+     * Stop capturing: detach the session ring buffer from the capture data plane.
+     * Repeated calls are idempotent.
+     */
+    int32_t CaptureStop(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey) override;
+
+    /**
+     * Get the counters maintained by the capture data plane for a session.
+     */
+    int32_t CaptureGetStats(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey,
+        NetsysNative::CaptureStats &stats) override;
+
 protected:
     void OnStart() override;
 

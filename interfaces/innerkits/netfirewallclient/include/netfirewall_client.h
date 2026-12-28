@@ -82,6 +82,14 @@ public:
     int32_t ClearPacketRule(const std::string& controllerId);
     int32_t SetNetworkWaterMark(const int32_t mark);
 
+    int32_t CaptureSessionCreate(const NetsysNative::CaptureSessionConfig &config, uint64_t clientSessionKey,
+        int32_t &ringbufFd);
+    int32_t CaptureConfigUpdate(uint64_t clientSessionKey, const NetsysNative::CaptureSessionConfig &config);
+    int32_t CaptureSessionDestroy(uint64_t clientSessionKey);
+    int32_t CaptureStart(uint64_t clientSessionKey);
+    int32_t CaptureStop(uint64_t clientSessionKey);
+    int32_t CaptureGetStats(uint64_t clientSessionKey, NetsysNative::CaptureStats &stats);
+
 private:
     class MonitorPcfirewallServiceDead : public IRemoteObject::DeathRecipient {
     public:
@@ -104,10 +112,13 @@ private:
 
     void OnRemoteDied(const wptr<IRemoteObject> &remote);
 
+    sptr<IRemoteObject> GetCaptureClientToken();
+
 private:
     std::mutex mutex_;
     sptr<INetFirewallService> netfirewallService_ = nullptr;
     sptr<IRemoteObject::DeathRecipient> deathRecipient_ = nullptr;
+    sptr<IRemoteObject> captureClientToken_ = nullptr;
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

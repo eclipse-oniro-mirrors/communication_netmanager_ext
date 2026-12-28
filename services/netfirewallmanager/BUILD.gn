@@ -56,6 +56,7 @@ netfirewall_manager_sources = [
   "$NETFIREWALLMANAGER_SOURCE_DIR/src/nettrafficfilter_redirector_context.cpp",
   "$NETFIREWALLMANAGER_SOURCE_DIR/src/netfirewall_uid_rule_generator.cpp",
   "$NETFIREWALLMANAGER_SOURCE_DIR/src/nettrafficfilter_packetrule_manager.cpp",
+  "$NETFIREWALLMANAGER_SOURCE_DIR/src/packet_capture_session_manager.cpp",
 ]
 
 netfirewall_manager_deps = [ "$NETMANAGER_EXT_ROOT/utils:net_event_report" ]

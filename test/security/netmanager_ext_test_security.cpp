@@ -164,13 +164,32 @@ PermissionStateFull enterpriseManageEapState = {
     .grantFlags = { 2 },
 };
 
+PermissionDef trafficFilterPermDef = {
+    .permissionName = "ohos.permission.kernel.TRAFFIC_FILTER",
+    .bundleName = "netmanager_ext_test",
+    .grantMode = 1,
+    .availableLevel = OHOS::Security::AccessToken::ATokenAplEnum::APL_SYSTEM_BASIC,
+    .label = "label",
+    .labelId = 1,
+    .description = "Test traffic filter",
+    .descriptionId = 1,
+};
+
+PermissionStateFull trafficFilterState = {
+    .permissionName = "ohos.permission.kernel.TRAFFIC_FILTER",
+    .isGeneral = true,
+    .resDeviceID = { "local" },
+    .grantStatus = { PermissionState::PERMISSION_GRANTED },
+    .grantFlags = { 2 },
+};
+
 HapPolicyParams netManagerExtPolicy = {
     .apl = APL_SYSTEM_BASIC,
     .domain = "test.domain",
     .permList = {getNetworkInfoPermDef, connectivityInternalPermDef, manageVpnPermDef, getNetFirewallPermDef,
-                 setNetFirewallPermDef, enterpriseManageEapPermDef, getMacAddressInfoPermDef},
+                 setNetFirewallPermDef, enterpriseManageEapPermDef, getMacAddressInfoPermDef, trafficFilterPermDef},
     .permStateList = {getNetworkInfoState, connectivityInternalState, manageVpnState, getNetFirewallState,
-                      setNetFirewallState, enterpriseManageEapState, getMacAddressInfoState},
+                      setNetFirewallState, enterpriseManageEapState, getMacAddressInfoState, trafficFilterState},
 };
 
 PermissionDef testNoPermissionDef = {

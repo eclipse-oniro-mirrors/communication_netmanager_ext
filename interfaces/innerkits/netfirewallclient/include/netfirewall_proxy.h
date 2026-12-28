@@ -68,10 +68,26 @@ public:
     int32_t SendVerdict(int32_t queueNum, uint32_t packetId, uint32_t verdict, uint32_t mark) override;
     int32_t SetNetworkWaterMark(const int32_t mark) override;
     int32_t GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd) override;
+
+    int32_t CaptureSessionCreate(const NetsysNative::CaptureSessionConfig &config,
+        const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey, int32_t &ringbufFd) override;
+    int32_t CaptureConfigUpdate(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey,
+        const NetsysNative::CaptureSessionConfig &config) override;
+    int32_t CaptureSessionDestroy(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey) override;
+    int32_t CaptureStart(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey) override;
+    int32_t CaptureStop(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey) override;
+    int32_t CaptureGetStats(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey,
+        NetsysNative::CaptureStats &stats) override;
+
     explicit NetFirewallProxy(const sptr<IRemoteObject> &impl) : IRemoteProxy<INetFirewallService>(impl) {}
     ~NetFirewallProxy() = default;
 
 private:
+    int32_t SendCaptureTokenKeyRequest(uint32_t code, const sptr<IRemoteObject> &clientToken,
+        uint64_t clientSessionKey);
+    int32_t ReceiveRingbufFd(MessageParcel &reply, const sptr<IRemoteObject> &clientToken,
+        uint64_t clientSessionKey, int32_t &ringbufFd);
+
     static inline BrokerDelegator<NetFirewallProxy> delegator_;
 };
 } // namespace NetManagerStandard

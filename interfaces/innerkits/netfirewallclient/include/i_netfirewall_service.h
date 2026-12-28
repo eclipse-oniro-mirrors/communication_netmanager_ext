@@ -19,6 +19,7 @@
 #include "iremote_broker.h"
 #include "netfirewall_common.h"
 #include "i_net_intercept_record_callback.h"
+#include "packet_capture_parcel.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -79,6 +80,16 @@ public:
 
     virtual int32_t GetTproxyFd(const std::string& redirectorId, int32_t callingUid, int32_t& fd) = 0;
 
+    virtual int32_t CaptureSessionCreate(const NetsysNative::CaptureSessionConfig &config,
+        const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey, int32_t &ringbufFd) = 0;
+    virtual int32_t CaptureConfigUpdate(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey,
+        const NetsysNative::CaptureSessionConfig &config) = 0;
+    virtual int32_t CaptureSessionDestroy(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey) = 0;
+    virtual int32_t CaptureStart(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey) = 0;
+    virtual int32_t CaptureStop(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey) = 0;
+    virtual int32_t CaptureGetStats(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey,
+        NetsysNative::CaptureStats &stats) = 0;
+
     enum {
         SET_NET_FIREWALL_STATUS,
         GET_NET_FIREWALL_STATUS,
@@ -108,6 +119,12 @@ public:
         SEND_VERDICT,
         GET_TPROXY_FD,
         SET_NETWORK_WATER_MARK,
+        CREATE_CAPTURE_SESSION,
+        DESTROY_CAPTURE_SESSION,
+        START_CAPTURE,
+        STOP_CAPTURE,
+        GET_CAPTURE_STATS,
+        UPDATE_CAPTURE_CONFIG,
     };
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.NetManagerStandard.INetFirewallService");
 };

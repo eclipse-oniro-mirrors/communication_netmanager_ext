@@ -325,6 +325,175 @@ int32_t OH_TrafficFilter_QueryProcess(
     OH_TrafficFilter_ProcessInfo* process_info
 );
 
+/**
+ * @brief Creates a capture session.
+ *
+ * Resource management: the session occupies one of the system ring buffer slots (the current
+ * version has a system-wide limit of 5 sessions and a per-user limit of 2 concurrent sessions).
+ * {@link OH_TrafficFilter_DestroyCaptureSession} must be called to release resources; the
+ * session does not expire automatically and occupies its slot until it is destroyed. After the
+ * application exits, the system reclaims it.
+ * If this function fails, no valid session is returned.
+ *
+ * @param config [in] Configuration parameters. Cannot be NULL.
+ * @param session [out] Output parameter, the capture session handle on success.
+ * @return <ul><li>{@link OH_TRAFFICFILTER_OK} on success.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_INVALID_PARAM} if config or session is NULL, or a
+ *     config field is invalid (for example, an illegal direction or protocol value).</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_CAPTURE_SESSION_EXISTS} if the calling application
+ *     already has a capture session with the same session key.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_CAPTURE_SESSION_LIMIT} if the system-wide session
+ *     limit (5) or the per-user session limit (2) has been reached.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_CAPTURE_ERROR} if the capture service encounters an
+ *     internal error (service unavailable, IPC failure, or resource allocation failure).</li></ul>
+ *
+ * @release TrafficFilter/OH_TrafficFilter_DestroyCaptureSession {session}
+ * @permission ohos.permission.kernel.TRAFFIC_FILTER
+ * @since 26.1.0
+ */
+int32_t OH_TrafficFilter_CreateCaptureSession(
+    const OH_TrafficFilter_CaptureConfig* config,
+    OH_TrafficFilter_CaptureSession** session
+);
+
+/**
+ * @brief Updates the filter rules of a capture session.
+ * Updates the filter conditions of an existing session (UID, direction, protocol, snaplen,
+ * source/destination IP, port ranges, and interface index).
+ * The session cannot be updated while it is started; call {@link OH_TrafficFilter_StopCapture}
+ * first to stop capturing.
+ *
+ * @param session [in] OH_TrafficFilter_CaptureSession handle
+ * @param config [in] New filter configuration. Cannot be NULL.
+ * @return <ul><li>{@link OH_TRAFFICFILTER_OK} on success.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_INVALID_PARAM} if session or config is NULL, or a config
+ *     field is invalid.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_NOT_FOUND} if the specified session handle is not found.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_CAPTURE_ERROR} if the session is started, the call is made
+ *     from within the capture callback, or the capture service encounters an internal error.</li></ul>
+ *
+ * @permission ohos.permission.kernel.TRAFFIC_FILTER
+ * @since 26.1.0
+ */
+int32_t OH_TrafficFilter_UpdateCaptureConfig(
+    OH_TrafficFilter_CaptureSession* session,
+    const OH_TrafficFilter_CaptureConfig* config
+);
+
+/**
+ * @brief Registers a callback to receive the capture records of the session.
+ * Registers a callback that is triggered each time a capture record is taken from the ring
+ * buffer.
+ * This function sets up the per-session callback state inside the library and must be completed
+ * before {@link OH_TrafficFilter_StartCapture} is called. The callback cannot be changed while
+ * the session is started; call {@link OH_TrafficFilter_StopCapture} first to stop capturing.
+ * Calling {@link OH_TrafficFilter_UnregisterCaptureCallback} stops the delivery and releases
+ * this state.
+ *
+ * @param session [in] OH_TrafficFilter_CaptureSession handle
+ * @param callback [in] Callback triggered for each captured record. Cannot be NULL.
+ * @param userData [in] User data passed back to the callback. It is held by the caller and must
+ * be kept valid until the callback is replaced, unregistered, or the session is destroyed and
+ * all corresponding in-flight callbacks have finished. Unregistering the callback and destroying
+ * the session wait for an in-flight callback to return (bounded by an internal timeout), so the
+ * callback must not block indefinitely or free userData while it is running. After those calls
+ * return, the callback is no longer invoked with this userData.
+ * @return <ul><li>{@link OH_TRAFFICFILTER_OK} on success; an existing callback is replaced.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_INVALID_PARAM} if the session or callback is invalid.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_CAPTURE_ERROR} if the session is started, the call is made
+ *     from within the capture callback, or the capture service encounters an internal error.</li></ul>
+ *
+ * @release TrafficFilter/OH_TrafficFilter_UnregisterCaptureCallback
+ * @permission ohos.permission.kernel.TRAFFIC_FILTER
+ * @since 26.1.0
+ */
+int32_t OH_TrafficFilter_RegisterCaptureCallback(
+    OH_TrafficFilter_CaptureSession* session,
+    OH_TrafficFilter_CaptureCallback callback,
+    void* userData
+);
+
+/**
+ * @brief Unregisters the capture callback of the session.
+ * Unregisters the callback registered by {@link OH_TrafficFilter_RegisterCaptureCallback}.
+ * After this call, no more records are delivered to the callback (local backlog records that
+ * have not been delivered were already discarded when capturing was stopped). This function
+ * waits for an in-flight callback to finish before returning (bounded by an internal timeout),
+ * so userData is safe to release after it returns, provided the callback does not block
+ * indefinitely.
+ * The callback cannot be unregistered while the session is started; call
+ * {@link OH_TrafficFilter_StopCapture} first to stop capturing.
+ *
+ * @param session [in] OH_TrafficFilter_CaptureSession handle
+ * @return <ul><li>{@link OH_TRAFFICFILTER_OK} on success.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_INVALID_PARAM} if the session is invalid.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_CAPTURE_ERROR} if the session is started, the call is made
+ *     from within the capture callback, or the capture service encounters an internal error.</li></ul>
+ *
+ * @permission ohos.permission.kernel.TRAFFIC_FILTER
+ * @since 26.1.0
+ */
+int32_t OH_TrafficFilter_UnregisterCaptureCallback(OH_TrafficFilter_CaptureSession* session);
+
+/**
+ * @brief Starts a capture session.
+ *
+ * @param session [in] OH_TrafficFilter_CaptureSession handle
+ * @return <ul><li>{@link OH_TRAFFICFILTER_OK} on success.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_INVALID_PARAM} if session is NULL.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_NOT_FOUND} if the specified session handle is not found.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_CAPTURE_ERROR} if the session has no registered callback,
+ *     is already started, the call is made from within the capture callback, or the capture service
+ *     encounters an internal error.</li></ul>
+ *
+ * @permission ohos.permission.kernel.TRAFFIC_FILTER
+ * @since 26.1.0
+ */
+int32_t OH_TrafficFilter_StartCapture(OH_TrafficFilter_CaptureSession* session);
+
+/**
+ * @brief Stops a capture session.
+ *
+ * @param session [in] OH_TrafficFilter_CaptureSession handle
+ * @return <ul><li>{@link OH_TRAFFICFILTER_OK} on success. Stopping a session that is already in
+ *     the stopped state succeeds and performs no operation.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_INVALID_PARAM} if session is NULL.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_NOT_FOUND} if the specified session handle is not found.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_CAPTURE_ERROR} if the session has never been started
+ *     (it is still in the created state), the call is made from within the capture callback,
+ *     or the capture service encounters an internal error.</li></ul>
+ *
+ * @permission ohos.permission.kernel.TRAFFIC_FILTER
+ * @since 26.1.0
+ */
+int32_t OH_TrafficFilter_StopCapture(OH_TrafficFilter_CaptureSession* session);
+
+/**
+ * @brief Destroys a capture session.
+ * Destroys the session: deletes the filter rules, frees the ring buffer slot, and closes the
+ * ring buffer. If a callback is registered, this function waits for an in-flight callback to
+ * finish before returning (bounded by an internal timeout); the callback must not block
+ * indefinitely or free userData while it is running.
+ *
+ * @param session [in] OH_TrafficFilter_CaptureSession handle
+ * @return <ul><li>{@link OH_TRAFFICFILTER_OK} on success.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_PERMISSION_DENIED} if permission is denied.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_INVALID_PARAM} if session is NULL.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_NOT_FOUND} if the specified session handle is not found.</li>
+ *     <li>{@link OH_TRAFFICFILTER_ERROR_CAPTURE_ERROR} if the session is started, the call is made
+ *     from within the capture callback, or the capture service encounters an internal error.</li></ul>
+ *
+ * @permission ohos.permission.kernel.TRAFFIC_FILTER
+ * @since 26.1.0
+ */
+int32_t OH_TrafficFilter_DestroyCaptureSession(OH_TrafficFilter_CaptureSession* session);
+
 #ifdef __cplusplus
 }
 #endif

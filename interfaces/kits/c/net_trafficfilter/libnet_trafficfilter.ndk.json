@@ -50,5 +50,33 @@
     {
         "first_introduced": "26.1.0",
         "name": "OH_TrafficFilter_AddUdpTproxyRule"
+    },
+    {
+        "first_introduced": "26.1.0",
+        "name": "OH_TrafficFilter_CreateCaptureSession"
+    },
+    {
+        "first_introduced": "26.1.0",
+        "name": "OH_TrafficFilter_UpdateCaptureConfig"
+    },
+    {
+        "first_introduced": "26.1.0",
+        "name": "OH_TrafficFilter_RegisterCaptureCallback"
+    },
+    {
+        "first_introduced": "26.1.0",
+        "name": "OH_TrafficFilter_UnregisterCaptureCallback"
+    },
+    {
+        "first_introduced": "26.1.0",
+        "name": "OH_TrafficFilter_StartCapture"
+    },
+    {
+        "first_introduced": "26.1.0",
+        "name": "OH_TrafficFilter_StopCapture"
+    },
+    {
+        "first_introduced": "26.1.0",
+        "name": "OH_TrafficFilter_DestroyCaptureSession"
     }
 ]

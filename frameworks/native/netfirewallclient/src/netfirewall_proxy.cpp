@@ -13,6 +13,9 @@
  * limitations under the License.
  */
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include "netfirewall_proxy.h"
 #include "iremote_object.h"
 #include "message_option.h"
@@ -906,6 +909,162 @@ int32_t NetFirewallProxy::GetTproxyFd(const std::string& redirectorId, int32_t c
         return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
     }
     return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallProxy::CaptureSessionCreate(const NetsysNative::CaptureSessionConfig &config,
+    const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey, int32_t &ringbufFd)
+{
+    ringbufFd = -1;
+    if (clientToken == nullptr || clientSessionKey == 0) {
+        NETMGR_EXT_LOG_E("CaptureSessionCreate invalid client identity");
+        return NETMANAGER_ERR_INVALID_PARAMETER;
+    }
+    if (Remote() == nullptr) {
+        NETMGR_EXT_LOG_E("CaptureSessionCreate remote is nullptr");
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor()) || !NetsysNative::Marshalling(data, config) ||
+        !data.WriteRemoteObject(clientToken.GetRefPtr()) || !data.WriteUint64(clientSessionKey)) {
+        NETMGR_EXT_LOG_E("CaptureSessionCreate write data failed");
+        return NETMANAGER_EXT_ERR_WRITE_DATA_FAIL;
+    }
+    int32_t ret = Remote()->SendRequest(static_cast<uint32_t>(CREATE_CAPTURE_SESSION), data, reply, option);
+    if (ret != ERR_NONE) {
+        NETMGR_EXT_LOG_E("CaptureSessionCreate SendRequest failed, ret: %{public}d", ret);
+        return ret;
+    }
+    int32_t result = NETMANAGER_EXT_ERR_INTERNAL;
+    if (!reply.ReadInt32(result)) {
+        NETMGR_EXT_LOG_E("CaptureSessionCreate read result failed");
+        (void)CaptureSessionDestroy(clientToken, clientSessionKey);
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    if (result != NETMANAGER_SUCCESS) {
+        return result;
+    }
+    return ReceiveRingbufFd(reply, clientToken, clientSessionKey, ringbufFd);
+}
+
+int32_t NetFirewallProxy::ReceiveRingbufFd(MessageParcel &reply, const sptr<IRemoteObject> &clientToken,
+    uint64_t clientSessionKey, int32_t &ringbufFd)
+{
+    const int32_t receivedFd = reply.ReadFileDescriptor();
+    if (receivedFd < 0) {
+        NETMGR_EXT_LOG_E("CaptureSessionCreate read fd failed");
+        (void)CaptureSessionDestroy(clientToken, clientSessionKey);
+        return NETMANAGER_EXT_ERR_CAPTURE_RESOURCE;
+    }
+    // The parcel owns its copy; keep a private CLOEXEC dup so the caller can mmap
+    // it later without leaking the descriptor into an exec'd child process.
+    const int32_t localFd = fcntl(receivedFd, F_DUPFD_CLOEXEC, 0);
+    close(receivedFd);
+    if (localFd < 0) {
+        NETMGR_EXT_LOG_E("CaptureSessionCreate dup fd failed");
+        (void)CaptureSessionDestroy(clientToken, clientSessionKey);
+        return NETMANAGER_EXT_ERR_CAPTURE_RESOURCE;
+    }
+    ringbufFd = localFd;
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetFirewallProxy::CaptureConfigUpdate(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey,
+    const NetsysNative::CaptureSessionConfig &config)
+{
+    if (Remote() == nullptr) {
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    if (clientToken == nullptr || clientSessionKey == 0) {
+        return NETMANAGER_ERR_INVALID_PARAMETER;
+    }
+    MessageParcel data;
+    if (!data.WriteInterfaceToken(GetDescriptor()) || !data.WriteRemoteObject(clientToken.GetRefPtr()) ||
+        !data.WriteUint64(clientSessionKey) || !NetsysNative::Marshalling(data, config)) {
+        return NETMANAGER_EXT_ERR_WRITE_DATA_FAIL;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    const int32_t ret = Remote()->SendRequest(static_cast<uint32_t>(UPDATE_CAPTURE_CONFIG), data, reply, option);
+    if (ret != ERR_NONE) {
+        return ret;
+    }
+    int32_t result = NETMANAGER_EXT_ERR_INTERNAL;
+    return reply.ReadInt32(result) ? result : NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+}
+
+int32_t NetFirewallProxy::CaptureSessionDestroy(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey)
+{
+    return SendCaptureTokenKeyRequest(static_cast<uint32_t>(DESTROY_CAPTURE_SESSION), clientToken, clientSessionKey);
+}
+
+int32_t NetFirewallProxy::CaptureStart(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey)
+{
+    return SendCaptureTokenKeyRequest(static_cast<uint32_t>(START_CAPTURE), clientToken, clientSessionKey);
+}
+
+int32_t NetFirewallProxy::CaptureStop(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey)
+{
+    return SendCaptureTokenKeyRequest(static_cast<uint32_t>(STOP_CAPTURE), clientToken, clientSessionKey);
+}
+
+int32_t NetFirewallProxy::CaptureGetStats(const sptr<IRemoteObject> &clientToken, uint64_t clientSessionKey,
+    NetsysNative::CaptureStats &stats)
+{
+    stats = {};
+    if (Remote() == nullptr) {
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    if (clientToken == nullptr || clientSessionKey == 0) {
+        return NETMANAGER_ERR_INVALID_PARAMETER;
+    }
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor()) || !data.WriteRemoteObject(clientToken.GetRefPtr()) ||
+        !data.WriteUint64(clientSessionKey)) {
+        return NETMANAGER_EXT_ERR_WRITE_DATA_FAIL;
+    }
+    int32_t ret = Remote()->SendRequest(static_cast<uint32_t>(GET_CAPTURE_STATS), data, reply, option);
+    if (ret != ERR_NONE) {
+        return ret;
+    }
+    int32_t result = NETMANAGER_EXT_ERR_INTERNAL;
+    if (!reply.ReadInt32(result)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    if (result != NETMANAGER_SUCCESS) {
+        return result;
+    }
+    if (!NetsysNative::Unmarshalling(reply, stats)) {
+        return NETMANAGER_EXT_ERR_READ_DATA_FAIL;
+    }
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetFirewallProxy::SendCaptureTokenKeyRequest(uint32_t code, const sptr<IRemoteObject> &clientToken,
+    uint64_t clientSessionKey)
+{
+    if (Remote() == nullptr) {
+        return NETMANAGER_EXT_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    if (clientToken == nullptr || clientSessionKey == 0) {
+        return NETMANAGER_ERR_INVALID_PARAMETER;
+    }
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor()) || !data.WriteRemoteObject(clientToken.GetRefPtr()) ||
+        !data.WriteUint64(clientSessionKey)) {
+        return NETMANAGER_EXT_ERR_WRITE_DATA_FAIL;
+    }
+    const int32_t ret = Remote()->SendRequest(code, data, reply, option);
+    if (ret != ERR_NONE) {
+        return ret;
+    }
+    int32_t result = NETMANAGER_EXT_ERR_INTERNAL;
+    return reply.ReadInt32(result) ? result : NETMANAGER_EXT_ERR_READ_DATA_FAIL;
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

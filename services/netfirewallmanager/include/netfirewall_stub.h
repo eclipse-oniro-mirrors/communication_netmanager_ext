@@ -100,6 +100,20 @@ private:
     int32_t OnSetNetworkWaterMark(MessageParcel &data, MessageParcel &reply);
     int32_t OnGetTproxyFd(MessageParcel &data, MessageParcel &reply);
 
+    void InitPacketCaptureFuncMap();
+
+    int32_t OnCaptureSessionCreate(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnCaptureSessionDestroy(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnCaptureStart(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnCaptureStop(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnCaptureGetStats(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnCaptureConfigUpdate(MessageParcel &data, MessageParcel &reply);
+
 private:
     std::map<uint32_t, ServicePermissionAndFunc> memberFuncMap_;
 };

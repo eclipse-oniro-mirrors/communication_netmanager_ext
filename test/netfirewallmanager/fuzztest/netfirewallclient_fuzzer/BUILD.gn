@@ -83,6 +83,8 @@ ohos_fuzztest("NetFirewallClientFuzzTest") {
     "netmanager_base:net_service_common",
     "os_account:os_account_innerkits",
     "preferences:native_preferences",
+    "safwk:system_ability_fwk",
+    "samgr:samgr_proxy",
   ]
 
   defines = [

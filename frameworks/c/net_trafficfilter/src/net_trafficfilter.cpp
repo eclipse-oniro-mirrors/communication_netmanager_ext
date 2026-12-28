@@ -14,19 +14,20 @@
  */
 
 #include "net_trafficfilter.h"
+#include "capture_session_adapter.h"
 #include "net_trafficfilter_adapter.h"
 #include "netmgr_ext_log_wrapper.h"
 
 using namespace OHOS::NetManagerStandard;
 
-int32_t OH_TrafficFilter_CreateRedirector(uint32_t group_id, uint32_t priority,
+int32_t OH_TrafficFilter_CreateRedirector(uint32_t groupId, uint32_t priority,
     OH_TrafficFilter_Redirector** redirector)
 {
     if (redirector == nullptr) {
         NETMGR_EXT_LOG_E("CreateRedirector: redirector is NULL");
         return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
     }
-    return RedirectorAdapterManager::GetInstance().CreateRedirector(group_id, priority, redirector);
+    return RedirectorAdapterManager::GetInstance().CreateRedirector(groupId, priority, redirector);
 }
 
 int32_t OH_TrafficFilter_DestroyRedirector(OH_TrafficFilter_Redirector* redirector)
@@ -153,7 +154,7 @@ int32_t OH_TrafficFilter_ClearPacketRule(OH_TrafficFilter_PacketController* cont
 }
 
 int32_t OH_TrafficFilter_CreatePacketController(
-    uint32_t group_id,
+    uint32_t groupId,
     uint32_t priority,
     const OH_TrafficFilter_Config* config,
     OH_TrafficFilter_PacketController** controller)
@@ -162,7 +163,7 @@ int32_t OH_TrafficFilter_CreatePacketController(
         NETMGR_EXT_LOG_E("CreatePacketController: controller is NULL");
         return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
     }
-    return PacketControllerAdapterManager::GetInstance().CreatePacketController(group_id, priority, config, controller);
+    return PacketControllerAdapterManager::GetInstance().CreatePacketController(groupId, priority, config, controller);
 }
 
 int32_t OH_TrafficFilter_DestroyPacketController(OH_TrafficFilter_PacketController* controller)
@@ -177,13 +178,13 @@ int32_t OH_TrafficFilter_DestroyPacketController(OH_TrafficFilter_PacketControll
 }
 
 int32_t OH_TrafficFilter_RegisterPacketCallback(OH_TrafficFilter_PacketController* controller,
-    OH_TrafficFilter_PacketCallback callback, void* user_data)
+    OH_TrafficFilter_PacketCallback callback, void* userData)
 {
     if (controller == nullptr || callback == nullptr) {
         NETMGR_EXT_LOG_E("RegisterPacketCallback: invalid parameter");
         return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
     }
-    return PacketControllerAdapterManager::GetInstance().RegisterPacketCallback(controller, callback, user_data);
+    return PacketControllerAdapterManager::GetInstance().RegisterPacketCallback(controller, callback, userData);
 }
 
 int32_t OH_TrafficFilter_UnregisterPacketCallback(OH_TrafficFilter_PacketController* controller)
@@ -193,4 +194,77 @@ int32_t OH_TrafficFilter_UnregisterPacketCallback(OH_TrafficFilter_PacketControl
         return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
     }
     return PacketControllerAdapterManager::GetInstance().UnregisterPacketCallback(controller);
+}
+
+int32_t OH_TrafficFilter_CreateCaptureSession(const OH_TrafficFilter_CaptureConfig* config,
+    OH_TrafficFilter_CaptureSession** session)
+{
+    if (session == nullptr) {
+        NETMGR_EXT_LOG_E("CreateCaptureSession: session is NULL");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    *session = nullptr;
+    if (config == nullptr) {
+        NETMGR_EXT_LOG_E("CreateCaptureSession: config is NULL");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    return TrafficFilter::CaptureSessionAdapterManager::GetInstance().CreateCaptureSession(config, session);
+}
+
+int32_t OH_TrafficFilter_UpdateCaptureConfig(OH_TrafficFilter_CaptureSession* session,
+    const OH_TrafficFilter_CaptureConfig* config)
+{
+    if (session == nullptr || config == nullptr) {
+        NETMGR_EXT_LOG_E("UpdateCaptureConfig: session or config is NULL");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    return TrafficFilter::CaptureSessionAdapterManager::GetInstance().UpdateCaptureConfig(session, config);
+}
+
+int32_t OH_TrafficFilter_DestroyCaptureSession(OH_TrafficFilter_CaptureSession* session)
+{
+    if (session == nullptr) {
+        NETMGR_EXT_LOG_E("DestroyCaptureSession: session is NULL");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    return TrafficFilter::CaptureSessionAdapterManager::GetInstance().DestroyCaptureSession(session);
+}
+
+int32_t OH_TrafficFilter_RegisterCaptureCallback(OH_TrafficFilter_CaptureSession* session,
+    OH_TrafficFilter_CaptureCallback callback,
+    void* userData)
+{
+    if (session == nullptr || callback == nullptr) {
+        NETMGR_EXT_LOG_E("RegisterCaptureCallback: session or callback is NULL");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    return TrafficFilter::CaptureSessionAdapterManager::GetInstance().RegisterCaptureCallback(
+        session, callback, userData);
+}
+
+int32_t OH_TrafficFilter_StartCapture(OH_TrafficFilter_CaptureSession* session)
+{
+    if (session == nullptr) {
+        NETMGR_EXT_LOG_E("StartCapture: session is NULL");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    return TrafficFilter::CaptureSessionAdapterManager::GetInstance().StartCapture(session);
+}
+
+int32_t OH_TrafficFilter_StopCapture(OH_TrafficFilter_CaptureSession* session)
+{
+    if (session == nullptr) {
+        NETMGR_EXT_LOG_E("StopCapture: session is NULL");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    return TrafficFilter::CaptureSessionAdapterManager::GetInstance().StopCapture(session);
+}
+
+int32_t OH_TrafficFilter_UnregisterCaptureCallback(OH_TrafficFilter_CaptureSession* session)
+{
+    if (session == nullptr) {
+        NETMGR_EXT_LOG_E("UnregisterCaptureCallback: session is NULL");
+        return OH_TRAFFICFILTER_ERROR_INVALID_PARAM;
+    }
+    return TrafficFilter::CaptureSessionAdapterManager::GetInstance().UnregisterCaptureCallback(session);
 }

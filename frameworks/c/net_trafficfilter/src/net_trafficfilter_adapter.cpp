@@ -34,22 +34,6 @@ using namespace OHOS::NetManagerStandard;
 namespace OHOS {
 namespace NetManagerStandard {
 
-static constexpr uint8_t IP_VERSION_V4 = 4;
-static constexpr uint8_t IP_VERSION_V6 = 6;
-static constexpr uint8_t IP_VERSION_MASK = 0x0F;
-static constexpr uint8_t IP_IHL_MASK = 0x0F;
-static constexpr uint16_t IPV4_HEADER_MIN_LEN = 20;
-static constexpr uint16_t IPV6_HEADER_LEN = 40;
-static constexpr uint8_t IPV4_PROTOCOL_OFFSET = 9;
-static constexpr uint8_t IPV4_SRC_IP_OFFSET = 12;
-static constexpr uint8_t IPV4_DST_IP_OFFSET = 16;
-static constexpr uint8_t IPV6_PROTOCOL_OFFSET = 6;
-static constexpr uint8_t IPV6_SRC_IP_OFFSET = 8;
-static constexpr uint8_t IPV6_DST_IP_OFFSET = 24;
-static constexpr uint8_t IPV6_ADDR_LEN = 16;
-static constexpr uint8_t TRANSPORT_PORT_LEN = 4;
-static constexpr uint8_t TRANSPORT_SRC_PORT_OFFSET = 0;
-static constexpr uint8_t TRANSPORT_DST_PORT_OFFSET = 2;
 static constexpr uint8_t PORT_BYTE_SHIFT = 8;
 
 static constexpr int32_t NFNL_SUBSYS_QUEUE = 3;
