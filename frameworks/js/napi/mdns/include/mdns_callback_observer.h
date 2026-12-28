@@ -17,8 +17,12 @@
 #define NETMANAGER_EXT_MDNS_CALLBACK_OBSERVER_H
 
 #include <condition_variable>
+#include <cstdint>
+#include <deque>
 #include <mutex>
 #include <string>
+
+#include "ffrt.h"
 
 #include "event_manager.h"
 #include "iremote_stub.h"
@@ -34,6 +38,8 @@
 
 namespace OHOS {
 namespace NetManagerStandard {
+
+class MDnsDiscoveryInstance;
 
 class MDnsRegistrationObserver : public RegistrationCallbackStub {
 public:
@@ -53,10 +59,25 @@ public:
     int32_t HandleServiceFound(const MDnsServiceInfo &serviceInfo, int32_t retCode) override;
     int32_t HandleServiceLost(const MDnsServiceInfo &serviceInfo, int32_t retCode) override;
 
-    void EmitStartDiscover(const MDnsServiceInfo &serviceInfo, int32_t retCode);
+    uint64_t BeginStartDiscover();
+    void EmitStartDiscover(const MDnsServiceInfo &serviceInfo, int32_t retCode, uint64_t startToken);
     void EmitStopDiscover(const MDnsServiceInfo &serviceInfo, int32_t retCode);
 
 private:
+    enum class DiscoveryState {
+        STOPPED,
+        STARTING,
+        RUNNING,
+    };
+
+    struct PendingEvent {
+        bool lost = false;
+        MDnsServiceInfo serviceInfo;
+    };
+
+    void EmitFoundEvent(MDnsDiscoveryInstance *discovery, const MDnsServiceInfo &serviceInfo);
+    void EmitLostEvent(MDnsDiscoveryInstance *discovery, const MDnsServiceInfo &serviceInfo);
+
     template <napi_value (*MakeJsValue)(napi_env, void *)> static void CallbackTemplate(uv_work_t *work, int32_t status)
     {
         (void)status;
@@ -83,6 +104,11 @@ private:
 
     static napi_value CreateServiceWithError(napi_env env, void *data);
     static void ServiceCallbackWithError(uv_work_t *work, int32_t status);
+
+    ffrt::mutex pendingMutex_;
+    DiscoveryState state_ = DiscoveryState::STOPPED;
+    uint64_t startGeneration_ = 0;
+    std::deque<PendingEvent> pendingEvents_;
 };
 
 class MDnsResolveObserver : public ResolveCallbackStub {

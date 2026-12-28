@@ -32,6 +32,7 @@ bool MDnsExec::ExecAddLocalService(MDnsAddLocalServiceContext *context)
     auto ret =
         DelayedSingleton<MDnsClient>::GetInstance()->RegisterService(context->GetServiceInfo(), context->GetObserver());
     if (ret != NETMANAGER_EXT_SUCCESS) {
+        context->EraseRegisterCallback();
         context->SetErrorCode(ret);
         hiAppEventReport->ReportSdkEvent(RESULT_SUCCESS, ret);
         NETMANAGER_EXT_LOGE("RegisterService error, errorCode: %{public}d", ret);
@@ -45,6 +46,12 @@ bool MDnsExec::ExecRemoveLocalService(MDnsRemoveLocalServiceContext *context)
 {
     sptr<IRegistrationCallback> callback = context->GetObserver();
     auto ret = DelayedSingleton<MDnsClient>::GetInstance()->UnRegisterService(callback);
+    if (ret == NETMANAGER_EXT_SUCCESS || ret == NET_MDNS_ERR_CALLBACK_NOT_FOUND ||
+        ret == NET_MDNS_ERR_SERVICE_INSTANCE_NOT_FOUND) {
+        context->EraseRegisterCallback();
+    } else {
+        MDnsAddLocalServiceContext::CancelRemoveRegisterCallback(context->GetRegisterKey(), callback);
+    }
     if (ret != NETMANAGER_EXT_SUCCESS) {
         context->SetErrorCode(ret);
         NETMANAGER_EXT_LOGE("UnRegisterService error, errorCode: %{public}d", ret);
@@ -89,6 +96,13 @@ bool MDnsExec::ExecStartSearchingMDNS(MDnsStartSearchingContext *context)
 {
     auto hiAppEventReport = std::make_shared<HiAppEventReport>("NetworkKit", "MDnsExecStartSearching");
     auto discover = context->GetDiscover();
+    auto wObserver = context->GetObserver();
+    sptr<MDnsDiscoveryObserver> observer = wObserver.promote();
+    uint64_t startToken = 0;
+    if (observer != nullptr) {
+        // Enter STARTING before the IPC so found/lost delivered synchronously during Start are buffered.
+        startToken = observer->BeginStartDiscover();
+    }
     auto ret =
         DelayedSingleton<MDnsClient>::GetInstance()->StartDiscoverService(discover.serviceType_, discover.observer_);
     if (ret != NETMANAGER_EXT_SUCCESS) {
@@ -98,13 +112,11 @@ bool MDnsExec::ExecStartSearchingMDNS(MDnsStartSearchingContext *context)
     }
     MDnsServiceInfo info;
     info.type = discover.serviceType_;
-    auto wObserver = context->GetObserver();
-    sptr<MDnsDiscoveryObserver> observer = wObserver.promote();
     if (observer == nullptr) {
         NETMANAGER_EXT_LOGE("ExecStartSearchingMDNS GetObserver nullptr");
         return false;
     }
-    observer->EmitStartDiscover(info, ret);
+    observer->EmitStartDiscover(info, ret, startToken);
     hiAppEventReport->ReportSdkEvent(RESULT_SUCCESS, ret);
     return ret == NETMANAGER_EXT_SUCCESS;
 }

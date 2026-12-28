@@ -66,6 +66,7 @@ ohos_shared_library("mdns") {
 
   external_deps = [
     "c_utils:utils",
+    "ffrt:libffrt",
     "hilog:libhilog",
     "ipc:ipc_core",
     "libuv:uv",

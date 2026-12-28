@@ -44,7 +44,7 @@ public:
     void OpenSocketForEachIface(bool ipv6Support, bool lo);
     void OpenSocketForDefault(bool ipv6Support);
     void CloseAllSocket();
-    void Start();
+    bool Start();
     void Stop();
     ssize_t MulticastAll(const MDnsPayload &payload);
     void SetReceiveHandler(const ReceiveHandler &callback);
@@ -73,6 +73,7 @@ private:
     int ctrlPair_[2] = {-1, -1};
     std::thread thread_;
     std::mutex mutex_;
+    MDnsPayload recvBuffer_;
     ReceiveHandler recv_;
     FinishedHandler finished_;
 };

@@ -26,6 +26,13 @@ MDnsRemoveLocalServiceContext::MDnsRemoveLocalServiceContext(napi_env env, std::
 {
 }
 
+MDnsRemoveLocalServiceContext::~MDnsRemoveLocalServiceContext()
+{
+    if (!registerKey_.empty() && regObserver_ != nullptr) {
+        MDnsAddLocalServiceContext::CancelRemoveRegisterCallback(registerKey_, regObserver_);
+    }
+}
+
 void MDnsRemoveLocalServiceContext::ParseParams(napi_value *params, size_t paramsCount)
 {
     if (!CheckParamsType(params, paramsCount)) {
@@ -44,13 +51,18 @@ void MDnsRemoveLocalServiceContext::ParseParams(napi_value *params, size_t param
     }
     // LCOV_EXCL_STOP
     ParseServiceInfo(GetEnv(), params[ARG_NUM_1]);
-    std::string key = bundleName + MDNS_HOSTPORT_SPLITER_STR + GetServiceInfo().name + MDNS_DOMAIN_SPLITER_STR +
-                      GetServiceInfo().type;
+    std::string key = MDnsAddLocalServiceContext::MakeObserverKey(bundleName, GetServiceInfo().name,
+        GetServiceInfo().type);
+    registerKey_ = key;
 
     {
         std::lock_guard<std::mutex> lock(MDnsAddLocalServiceContext::registerCallbackMutex_);
-        regObserver_ = MDnsAddLocalServiceContext::registerCallbackMap_[key];
-        MDnsAddLocalServiceContext::registerCallbackMap_.erase(key);
+        auto iter = MDnsAddLocalServiceContext::registerCallbackMap_.find(key);
+        if (iter != MDnsAddLocalServiceContext::registerCallbackMap_.end()) {
+            regObserver_ = iter->second;
+            MDnsAddLocalServiceContext::removingCallbackKeys_[key] =
+                MDnsAddLocalServiceContext::GetObserverIdentity(regObserver_);
+        }
     }
 
     if (paramsCount == PARAM_OPTIONS_AND_CALLBACK) {
@@ -77,5 +89,10 @@ bool MDnsRemoveLocalServiceContext::CheckParamsType(napi_value *params, size_t p
 sptr<IRegistrationCallback> MDnsRemoveLocalServiceContext::GetObserver()
 {
     return regObserver_;
+}
+
+void MDnsRemoveLocalServiceContext::EraseRegisterCallback()
+{
+    MDnsAddLocalServiceContext::EraseRegisterCallback(registerKey_, regObserver_);
 }
 } // namespace OHOS::NetManagerStandard

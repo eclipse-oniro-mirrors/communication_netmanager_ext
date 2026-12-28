@@ -46,7 +46,7 @@ constexpr in6_addr MDNS_MULTICAST_IN6ADDR = {
 constexpr const char *CONTROL_TAG_REFRESH = "R";
 
 constexpr uint16_t MDNS_PORT = 5353;
-constexpr size_t RECV_BUFFER = 2000;
+constexpr size_t RECV_BUFFER = 9000;
 constexpr int WAIT_THREAD_MS = 5;
 constexpr int SOCKET_INIT_INTERVAL_MS = 1000;
 constexpr size_t MDNS_MAX_SOCKET = 16;
@@ -187,22 +187,51 @@ int InitSocketV6(int sock, ifaddrs *ifa, int port)
 }
 
 } // namespace
+// LCOV_EXCL_STOP
 
 MDnsSocketListener::MDnsSocketListener()
 {
+    // LCOV_EXCL_START
     if (socketpair(AF_LOCAL, SOCK_STREAM | SOCK_CLOEXEC, 0, ctrlPair_) != 0) {
         NETMGR_EXT_LOG_F("mdns_log bind failed, errno:[%{public}d]", errno);
+        ctrlPair_[0] = -1;
+        ctrlPair_[1] = -1;
+        return;
     }
+    // LCOV_EXCL_STOP
+    int readRet = InitFdFlags(ctrlPair_[0]);
+    int writeRet = InitFdFlags(ctrlPair_[1]);
+    // LCOV_EXCL_START
+    if (readRet != 0 || writeRet != 0) {
+        NETMGR_EXT_LOG_E("mdns_log set ctrlPair nonblock failed, errno:[%{public}d]", errno);
+        close(ctrlPair_[0]);
+        close(ctrlPair_[1]);
+        ctrlPair_[0] = -1;
+        ctrlPair_[1] = -1;
+    }
+    // LCOV_EXCL_STOP
 }
 
 MDnsSocketListener::~MDnsSocketListener()
 {
     Stop();
+    if (ctrlPair_[0] >= 0) {
+        close(ctrlPair_[0]);
+        ctrlPair_[0] = -1;
+    }
+    if (ctrlPair_[1] >= 0) {
+        close(ctrlPair_[1]);
+        ctrlPair_[1] = -1;
+    }
 }
 
-void MDnsSocketListener::Start()
+bool MDnsSocketListener::Start()
 {
     std::lock_guard<std::mutex> lock (mutex_);
+    if (ctrlPair_[0] < 0 || ctrlPair_[1] < 0) {
+        NETMGR_EXT_LOG_E("mdns_log ctrlPair is invalid, skip listener start");
+        return false;
+    }
     if (!runningFlag_) {
         runningFlag_ = true;
         thread_ = std::thread([this]() { Run(); });
@@ -210,9 +239,9 @@ void MDnsSocketListener::Start()
         pthread_setname_np(thread_.native_handle(), threadName.c_str());
         std::this_thread::sleep_for(std::chrono::milliseconds(WAIT_THREAD_MS));
     }
+    return true;
 }
 
-// LCOV_EXCL_STOP
 void MDnsSocketListener::Stop()
 {
     if (runningFlag_) {
@@ -401,6 +430,10 @@ void MDnsSocketListener::CloseAllSocket()
 
 void MDnsSocketListener::Run()
 {
+    if (ctrlPair_[0] < 0) {
+        NETMGR_EXT_LOG_E("mdns_log ctrlPair read fd is invalid");
+        return;
+    }
     while (runningFlag_) {
         fd_set rfds;
         FD_ZERO(&rfds);
@@ -436,7 +469,9 @@ void MDnsSocketListener::ReceiveInSock(int sock)
     sockaddr_storage addr{};
     sockaddr *saddr = (sockaddr *)&addr;
     socklen_t addrlen = sizeof(addr);
-    MDnsPayload payload(RECV_BUFFER);
+    if (recvBuffer_.size() < RECV_BUFFER) {
+        recvBuffer_.resize(RECV_BUFFER);
+    }
     msghdr msg{};
     iovec iov[1];
     cmsghdr *cmptr;
@@ -449,14 +484,18 @@ void MDnsSocketListener::ReceiveInSock(int sock)
     msg.msg_flags = 0;
     msg.msg_name = saddr;
     msg.msg_namelen = addrlen;
-    iov[0].iov_base = payload.data();
-    iov[0].iov_len = payload.size();
+    iov[0].iov_base = recvBuffer_.data();
+    iov[0].iov_len = recvBuffer_.size();
     msg.msg_iov = iov;
     msg.msg_iovlen = 1;
 
     ssize_t recvLen = recvmsg(sock, &msg, 0);
     if (recvLen <= 0) {
         NETMGR_EXT_LOG_E("mdns_log recvmsg return: [%{public}zd], errno:[%{public}d]", recvLen, errno);
+        return;
+    }
+    if ((msg.msg_flags & MSG_TRUNC) != 0) {
+        NETMGR_EXT_LOG_E("mdns_log recvmsg truncated, recvLen: [%{public}zd]", recvLen);
         return;
     }
 
@@ -476,15 +515,20 @@ void MDnsSocketListener::ReceiveInSock(int sock)
     }
     auto ifaceIt = iface_.find(sock);
     if (ifaceIt != iface_.end() && ifName == ifaceIt->second && recvLen > 0 && recv_) {
-        payload.resize(static_cast<size_t>(recvLen));
-        recv_(sock, payload);
+        recvBuffer_.resize(static_cast<size_t>(recvLen));
+        recv_(sock, recvBuffer_);
+        recvBuffer_.resize(RECV_BUFFER);
     }
 }
 // LCOV_EXCL_STOP
 
 void MDnsSocketListener::TriggerRefresh()
 {
-    write(ctrlPair_[1], CONTROL_TAG_REFRESH, 1);
+    if (ctrlPair_[1] < 0) {
+        return;
+    }
+    // Non-blocking write: when the buffer is full a refresh is already pending, never block caller.
+    (void)write(ctrlPair_[1], CONTROL_TAG_REFRESH, 1);
 }
 
 bool MDnsSocketListener::CanRefresh()

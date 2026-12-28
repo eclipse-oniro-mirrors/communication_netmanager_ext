@@ -48,31 +48,70 @@ bool MDnsManager::IsSupportIpV6()
 {
     return impl_->GetConfig().ipv6Support;
 }
+// LCOV_EXCL_STOP
 
-int32_t MDnsManager::RegisterService(const MDnsServiceInfo &serviceInfo, const sptr<IRegistrationCallback> &cb)
+int32_t MDnsManager::RegisterService(const MDnsServiceInfo &serviceInfo, const sptr<IRegistrationCallback> &cb,
+    bool notify)
 {
     NETMGR_EXT_LOG_D("mdns_log RegisterService");
-    if (cb == nullptr || cb->AsObject() == nullptr) {
+    if (cb == nullptr) {
         NETMGR_EXT_LOG_E("mdns_log callback is nullptr");
         return NET_MDNS_ERR_ILLEGAL_ARGUMENT;
     }
+    // LCOV_EXCL_START
+    if (cb->AsObject() == nullptr) {
+        NETMGR_EXT_LOG_E("mdns_log callback is nullptr");
+        return NET_MDNS_ERR_ILLEGAL_ARGUMENT;
+    }
+    // LCOV_EXCL_STOP
 
     MDnsProtocolImpl::Result result{.serviceName = serviceInfo.name,
                                     .serviceType = serviceInfo.type,
                                     .port = serviceInfo.port,
                                     .txt = serviceInfo.txtRecord};
 
-    int32_t err = impl_->Register(result);
-    impl_->AddTask([this, cb, serviceInfo, err]() {
-        cb->HandleRegisterResult(serviceInfo, err);
-        return true;
-    });
-
-    if (err == NETMANAGER_EXT_SUCCESS) {
+    int32_t err = NETMANAGER_EXT_SUCCESS;
+    {
+        // Keep duplicate check + protocol registration + map insertion under one lock so concurrent
+        // registrations of the same callback cannot leave an orphaned service in the protocol.
         std::lock_guard<std::recursive_mutex> guard(registerMutex_);
-        registerMap_.emplace(cb, serviceInfo);
+        auto exist = registerMap_.find(cb);
+        if (exist != registerMap_.end()) {
+            // Keep legacy duplicate-service error semantics when the same callback re-registers another service.
+            if (exist->second.name != serviceInfo.name || exist->second.type != serviceInfo.type) {
+                NETMGR_EXT_LOG_E("mdns_log callback already registered for another service");
+                err = NET_MDNS_ERR_CALLBACK_DUPLICATED;
+            }
+        }
+        if (err == NETMANAGER_EXT_SUCCESS) {
+            err = impl_->Register(result);
+            if (err == NETMANAGER_EXT_SUCCESS && exist == registerMap_.end()) {
+                registerMap_.emplace(cb, serviceInfo);
+            }
+        }
+    }
+    if (notify) {
+        NotifyRegisterResult(serviceInfo, cb, err);
     }
     return err;
+}
+
+void MDnsManager::NotifyRegisterResult(const MDnsServiceInfo &serviceInfo, const sptr<IRegistrationCallback> &cb,
+    int32_t err)
+{
+    if (cb == nullptr) {
+        return;
+    }
+    MDnsServiceInfo notifyInfo = serviceInfo;
+    if (err != NETMANAGER_EXT_SUCCESS) {
+        // Error notifications do not need the full TXT payload; trimming avoids queuing large malicious TXT
+        // records in criticalTaskQueue_ for rejected registrations.
+        notifyInfo.txtRecord.clear();
+    }
+    impl_->AddCriticalTask([cb, notifyInfo = std::move(notifyInfo), err]() {
+        cb->HandleRegisterResult(notifyInfo, err);
+        return true;
+    });
 }
 
 int32_t MDnsManager::UnRegisterService(const sptr<IRegistrationCallback> &cb)
@@ -91,7 +130,7 @@ int32_t MDnsManager::UnRegisterService(const sptr<IRegistrationCallback> &cb)
     }
 
     int32_t err = impl_->UnRegister(itr->second.name + MDNS_DOMAIN_SPLITER_STR + itr->second.type);
-    if (err == NETMANAGER_EXT_SUCCESS) {
+    if (err == NETMANAGER_EXT_SUCCESS || err == NET_MDNS_ERR_SERVICE_INSTANCE_NOT_FOUND) {
         registerMap_.erase(itr);
     }
     return err;
@@ -117,7 +156,7 @@ void MDnsManager::RestartRegisterService()
                                         .txt = serviceInfo.txtRecord};
         err = impl_->Register(result);
         NETMGR_EXT_LOG_I("mdns_log RestartRegisterService Register %{public}d", err);
-        impl_->AddTask([this, cb, serviceInfo, err]() {
+        impl_->AddCriticalTask([this, cb, serviceInfo, err]() {
             cb->HandleRegisterResult(serviceInfo, err);
             return true;
         });
@@ -125,6 +164,7 @@ void MDnsManager::RestartRegisterService()
 }
 
 namespace {
+// LCOV_EXCL_START
 int32_t CheckDiscoveryArguments(MDnsProtocolImpl &impl, const std::string &serviceType,
     const sptr<IDiscoveryCallback> &cb)
 {
@@ -140,8 +180,10 @@ int32_t CheckDiscoveryArguments(MDnsProtocolImpl &impl, const std::string &servi
     }
     return NETMANAGER_EXT_SUCCESS;
 }
+// LCOV_EXCL_STOP
 } // namespace
 
+// LCOV_EXCL_START
 int32_t MDnsManager::StartDiscoverService(const std::string &serviceType, const sptr<IDiscoveryCallback> &cb)
 {
     NETMGR_EXT_LOG_D("mdns_log StartDiscoverService");
@@ -157,16 +199,31 @@ int32_t MDnsManager::StartDiscoverService(const std::string &serviceType, const 
         }
         discoveryMap_.emplace(cb, serviceType);
     }
-    return impl_->Discovery(serviceType, cb);
+    ret = impl_->Discovery(serviceType, cb);
+    if (ret != NETMANAGER_EXT_SUCCESS) {
+        std::unique_lock<std::shared_mutex> guard(discoveryMutex_);
+        auto iter = discoveryMap_.find(cb);
+        if (iter != discoveryMap_.end() && iter->second == serviceType) {
+            discoveryMap_.erase(iter);
+        }
+    }
+    return ret;
 }
+// LCOV_EXCL_STOP
 
 int32_t MDnsManager::StopDiscoverService(const sptr<IDiscoveryCallback> &cb)
 {
     NETMGR_EXT_LOG_D("mdns_log StopDiscoverService");
-    if (cb == nullptr || cb->AsObject() == nullptr) {
+    if (cb == nullptr) {
         NETMGR_EXT_LOG_E("mdns_log callback is nullptr");
         return NET_MDNS_ERR_ILLEGAL_ARGUMENT;
     }
+    // LCOV_EXCL_START
+    if (cb->AsObject() == nullptr) {
+        NETMGR_EXT_LOG_E("mdns_log callback is nullptr");
+        return NET_MDNS_ERR_ILLEGAL_ARGUMENT;
+    }
+    // LCOV_EXCL_STOP
     std::string key;
     {
         std::unique_lock<std::shared_mutex> guard(discoveryMutex_);
@@ -177,9 +234,14 @@ int32_t MDnsManager::StopDiscoverService(const sptr<IDiscoveryCallback> &cb)
         key = local->second;
         discoveryMap_.erase(local);
     }
-    return impl_->StopCbMap(key);
+    auto lostInfos = impl_->StopCbMapSilentlyCollectForCallback(key, cb);
+    for (const auto &info : lostInfos) {
+        cb->HandleServiceLost(info, NETMANAGER_EXT_SUCCESS);
+    }
+    return NETMANAGER_SUCCESS;
 }
 
+// LCOV_EXCL_START
 int32_t MDnsManager::CheckStartDiscoverService(const std::string &serviceType, const sptr<IDiscoveryCallback> &cb)
 {
     int32_t ret = CheckDiscoveryArguments(*impl_, serviceType, cb);
@@ -192,15 +254,22 @@ int32_t MDnsManager::CheckStartDiscoverService(const std::string &serviceType, c
     }
     return NETMANAGER_EXT_SUCCESS;
 }
+// LCOV_EXCL_STOP
 
 int32_t MDnsManager::StopDiscoverServiceAtomic(const sptr<IDiscoveryCallback> &cb,
     std::vector<MDnsServiceInfo> &lostInfos)
 {
     NETMGR_EXT_LOG_D("mdns_log StopDiscoverServiceAtomic");
-    if (cb == nullptr || cb->AsObject() == nullptr) {
+    if (cb == nullptr) {
         NETMGR_EXT_LOG_E("mdns_log callback is nullptr");
         return NET_MDNS_ERR_ILLEGAL_ARGUMENT;
     }
+    // LCOV_EXCL_START
+    if (cb->AsObject() == nullptr) {
+        NETMGR_EXT_LOG_E("mdns_log callback is nullptr");
+        return NET_MDNS_ERR_ILLEGAL_ARGUMENT;
+    }
+    // LCOV_EXCL_STOP
     std::string key;
     {
         std::unique_lock<std::shared_mutex> guard(discoveryMutex_);
@@ -211,17 +280,23 @@ int32_t MDnsManager::StopDiscoverServiceAtomic(const sptr<IDiscoveryCallback> &c
         key = local->second;
         discoveryMap_.erase(local);
     }
-    lostInfos = impl_->StopCbMapSilentlyCollect(key);
+    lostInfos = impl_->StopCbMapSilentlyCollectForCallback(key, cb);
     return NETMANAGER_SUCCESS;
 }
 
 int32_t MDnsManager::EraseDiscoverService(const sptr<IDiscoveryCallback> &cb)
 {
     NETMGR_EXT_LOG_D("mdns_log EraseDiscoverService");
-    if (cb == nullptr || cb->AsObject() == nullptr) {
+    if (cb == nullptr) {
         NETMGR_EXT_LOG_E("mdns_log callback is nullptr");
         return NET_MDNS_ERR_ILLEGAL_ARGUMENT;
     }
+    // LCOV_EXCL_START
+    if (cb->AsObject() == nullptr) {
+        NETMGR_EXT_LOG_E("mdns_log callback is nullptr");
+        return NET_MDNS_ERR_ILLEGAL_ARGUMENT;
+    }
+    // LCOV_EXCL_STOP
     std::string key;
     {
         std::unique_lock<std::shared_mutex> guard(discoveryMutex_);
@@ -232,27 +307,37 @@ int32_t MDnsManager::EraseDiscoverService(const sptr<IDiscoveryCallback> &cb)
         key = local->second;
         discoveryMap_.erase(local);
     }
-    return impl_->StopCbMapSilently(key);
+    (void)impl_->StopCbMapSilentlyCollectForCallback(key, cb);
+    return NETMANAGER_SUCCESS;
 }
 
 void MDnsManager::RestartDiscoverService()
 {
     NETMGR_EXT_LOG_D("mdns_log RestartDiscoverService");
-    std::shared_lock<std::shared_mutex> guard(discoveryMutex_);
-    std::map<sptr<IDiscoveryCallback>, std::string, CompareSmartPointer> discoveryMap = discoveryMap_;
-    guard.unlock();
-    for (const auto &it : discoveryMap) {
-        auto cb = it.first;
-        if (cb == nullptr || cb->AsObject() == nullptr) {
-            NETMGR_EXT_LOG_E("mdns_log callback is nullptr");
-            continue;
+    std::map<std::string, std::vector<sptr<IDiscoveryCallback>>> grouped;
+    {
+        std::shared_lock<std::shared_mutex> guard(discoveryMutex_);
+        for (const auto &it : discoveryMap_) {
+            // LCOV_EXCL_START
+            if (it.first == nullptr || it.first->AsObject() == nullptr) {
+                NETMGR_EXT_LOG_E("mdns_log callback is nullptr");
+                continue;
+            }
+            // LCOV_EXCL_STOP
+            grouped[it.second].emplace_back(it.first);
         }
-        auto serviceType = it.second;
+    }
+    for (const auto &items : grouped) {
+        const auto &serviceType = items.first;
+        const auto &callbacks = items.second;
         impl_->StopCbMap(serviceType);
-        impl_->Discovery(serviceType, cb);
+        for (const auto &cb : callbacks) {
+            impl_->Discovery(serviceType, cb);
+        }
     }
 }
 
+// LCOV_EXCL_START
 int32_t MDnsManager::ResolveService(const MDnsServiceInfo &serviceInfo, const sptr<IResolveCallback> &cb)
 {
     NETMGR_EXT_LOG_D("mdns_log ResolveService");

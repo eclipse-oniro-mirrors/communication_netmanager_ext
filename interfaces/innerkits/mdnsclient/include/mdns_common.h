@@ -33,6 +33,10 @@ using TxtRecordEncoded = std::vector<uint8_t>;
 static constexpr int32_t LOAD_SA_TIMEOUT = 5;
 static constexpr int32_t SYNC_TIMEOUT = 5;
 static constexpr size_t MDNS_MAX_DOMAIN_LABEL = 63;
+// Unified per-UID resource quotas: service side is the authoritative enforcement point so the
+// limit cannot be bypassed by direct IPC or differ between NAPI/client/service layers.
+static constexpr size_t MDNS_MAX_REGISTER_SERVICES_PER_UID = 64;
+static constexpr size_t MDNS_MAX_DISCOVERY_TYPES_PER_UID = 64;
 static constexpr size_t MDNS_MAX_DOMAIN = 254;
 static constexpr const char *MDNS_TOP_DOMAIN_DEFAULT = ".local";
 static constexpr const char *MDNS_DOMAIN_SPLITER_STR = ".";

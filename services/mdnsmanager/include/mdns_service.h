@@ -25,6 +25,8 @@
 #include <utility>
 #include <vector>
 
+#include "ffrt.h"
+
 #include "refbase.h"
 #include "singleton.h"
 #include "system_ability.h"
@@ -36,8 +38,6 @@
 
 namespace OHOS {
 namespace NetManagerStandard {
-
-constexpr size_t MDNS_MAX_DISCOVERY_TYPES_PER_UID = 64;
 
 class MDnsService : public SystemAbility, public MdnsServiceStub {
     DECLARE_DELAYED_SINGLETON(MDnsService)
@@ -100,17 +100,22 @@ private:
     void OnRemoteDied(const wptr<IRemoteObject> &remoteObject);
     void OnServiceRemoteDied(const wptr<IRemoteObject> &remoteObject);
     bool AddClientDeathRecipient(const sptr<IDiscoveryCallback> &cb);
-    void RemoveClientDeathRecipient(const sptr<IDiscoveryCallback> &cb);
+    bool RemoveClientDeathRecipient(const sptr<IDiscoveryCallback> &cb);
     bool EraseClientDeathRecipient(const sptr<IDiscoveryCallback> &cb, bool unload);
-    void AddServiceDeathRecipient(const sptr<IRegistrationCallback> &cb);
-    void RemoveServiceDeathRecipient(const sptr<IRegistrationCallback> &cb);
-    void UnloadSystemAbility();
+    bool AddServiceDeathRecipient(const sptr<IRegistrationCallback> &cb);
+    bool EraseServiceDeathRecipient(const sptr<IRegistrationCallback> &cb);
+    void EraseRegisterOwner(const sptr<IRegistrationCallback> &cb);
+    bool IsIdleForUnload();
+    bool UnloadSystemAbility();
     void RemoveALLClientDeathRecipient();
     void RemoveALLServiceDeathRecipient();
     std::mutex remoteMutex_;
     std::mutex serviceRemoteMutex_;
     std::mutex discoverOpMutex_;
     std::map<std::pair<int32_t, std::string>, sptr<IDiscoveryCallback>> discoveryOwners_;
+    ffrt::mutex registerOpMutex_;
+    ffrt::mutex registerProtocolMutex_;
+    std::map<std::pair<int32_t, std::string>, sptr<IRegistrationCallback>> registerOwners_;
     sptr<IRemoteObject::DeathRecipient> deathRecipient_ = nullptr;
     sptr<IRemoteObject::DeathRecipient> serviceDeathRecipient_ = nullptr;
     std::vector<sptr<IDiscoveryCallback>> remoteCallback_;

@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <string>
 
 #include "mdns_base_context.h"
 #include "mdns_callback_observer.h"
@@ -36,14 +37,23 @@ public:
 
     void ParseParams(napi_value *params, size_t paramsCount);
     sptr<IRegistrationCallback> GetObserver() const;
+    void EraseRegisterCallback();
+    static void EraseRegisterCallback(const std::string &key, const sptr<IRegistrationCallback> &observer);
+    static void CancelRemoveRegisterCallback(const std::string &key, const sptr<IRegistrationCallback> &observer);
+    static const void *GetObserverIdentity(const sptr<IRegistrationCallback> &observer);
+    static std::string MakeObserverKey(const std::string &bundleName, const std::string &name,
+        const std::string &type);
 
     static std::map<std::string, sptr<IRegistrationCallback>> registerCallbackMap_;
-    /* single mutex protecting registerCallbackMap_ shared by add/remove paths */
+    static std::map<std::string, const void *> removingCallbackKeys_;
+    /* single mutex protecting registerCallbackMap_/removingCallbackKeys_ shared by add/remove paths */
     static std::mutex registerCallbackMutex_;
 
 private:
     bool CheckParamsType(napi_value *params, size_t paramsCount);
     sptr<IRegistrationCallback> regObserver_ = nullptr;
+    std::string registerKey_;
+    bool createdObserver_ = false;
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

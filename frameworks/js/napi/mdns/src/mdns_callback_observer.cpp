@@ -25,6 +25,9 @@
 
 namespace OHOS {
 namespace NetManagerStandard {
+namespace {
+constexpr size_t MDNS_MAX_PENDING_EVENTS = 256;
+}
 
 static int32_t ErrorCodeTrans(int32_t retCode)
 {
@@ -64,27 +67,107 @@ int32_t MDnsDiscoveryObserver::HandleStopDiscover(const MDnsServiceInfo &service
     return NETMANAGER_EXT_SUCCESS;
 }
 
-void MDnsDiscoveryObserver::EmitStartDiscover(const MDnsServiceInfo &serviceInfo, int32_t retCode)
+void MDnsDiscoveryObserver::EmitFoundEvent(MDnsDiscoveryInstance *discovery, const MDnsServiceInfo &serviceInfo)
+{
+    if (discovery == nullptr || discovery->GetEventManager() == nullptr) {
+        return;
+    }
+    auto manager = discovery->GetEventManager();
+    if (!manager->HasEventListener(EVENT_SERVICEFOUND)) {
+        NETMANAGER_EXT_LOGE("no event listener find %{public}s", EVENT_SERVICEFOUND);
+        return;
+    }
+    manager->EmitByUv(EVENT_SERVICEFOUND, new MDnsServiceInfo(serviceInfo), ServiceCallback);
+}
+
+void MDnsDiscoveryObserver::EmitLostEvent(MDnsDiscoveryInstance *discovery, const MDnsServiceInfo &serviceInfo)
+{
+    if (discovery == nullptr || discovery->GetEventManager() == nullptr) {
+        return;
+    }
+    auto manager = discovery->GetEventManager();
+    if (!manager->HasEventListener(EVENT_SERVICELOST)) {
+        NETMANAGER_EXT_LOGE("no event listener find %{public}s", EVENT_SERVICELOST);
+        return;
+    }
+    manager->EmitByUv(EVENT_SERVICELOST, new MDnsServiceInfo(serviceInfo), ServiceCallback);
+}
+
+uint64_t MDnsDiscoveryObserver::BeginStartDiscover()
+{
+    std::lock_guard<ffrt::mutex> pendingLock(pendingMutex_);
+    if (state_ == DiscoveryState::RUNNING || state_ == DiscoveryState::STARTING) {
+        // Duplicate/overlapping start calls join the existing start session and must not clear its pending events.
+        return 0;
+    }
+    state_ = DiscoveryState::STARTING;
+    pendingEvents_.clear();
+    return ++startGeneration_;
+}
+
+void MDnsDiscoveryObserver::EmitStartDiscover(const MDnsServiceInfo &serviceInfo, int32_t retCode,
+    uint64_t startToken)
 {
     std::shared_lock<std::shared_mutex> lock(MDnsDiscoveryInstance::discoverMutex_);
     MDnsDiscoveryInstance *mdnsDisdicover = MDnsDiscoveryInstance::GetDiscoveryInstance(this);
     if (mdnsDisdicover == nullptr || mdnsDisdicover->GetEventManager() == nullptr) {
         NETMANAGER_EXT_LOGE("can not find MDnsDiscoveryInstance handle");
+        if (startToken != 0) {
+            std::lock_guard<ffrt::mutex> pendingLock(pendingMutex_);
+            if (startToken == startGeneration_) {
+                state_ = DiscoveryState::STOPPED;
+                pendingEvents_.clear();
+                ++startGeneration_;
+            }
+        }
         return;
     }
+    auto manager = mdnsDisdicover->GetEventManager();
 
-    if (!mdnsDisdicover->GetEventManager()->HasEventListener(EVENT_SERVICESTART)) {
+    std::lock_guard<ffrt::mutex> pendingLock(pendingMutex_);
+    bool ownsSession = false;
+    if (startToken != 0 && startToken == startGeneration_) {
+        ownsSession = true;
+        if (retCode == NETMANAGER_EXT_SUCCESS) {
+            state_ = DiscoveryState::RUNNING;
+        } else {
+            state_ = DiscoveryState::STOPPED;
+            pendingEvents_.clear();
+            ++startGeneration_;
+        }
+    } else if (startToken == 0 && retCode == NETMANAGER_EXT_SUCCESS && state_ == DiscoveryState::STARTING) {
+        // A concurrent start that joined the in-flight session may be the IPC call that actually wins;
+        // adopt it as the session owner and invalidate the other overlapping caller's token.
+        ownsSession = true;
+        state_ = DiscoveryState::RUNNING;
+        ++startGeneration_;
+    }
+    // For a joined duplicate/stale start call, emit only its own discoveryStart result and never touch
+    // the active session's state or pending queue.
+    if (manager->HasEventListener(EVENT_SERVICESTART)) {
+        if (retCode == NETMANAGER_EXT_SUCCESS) {
+            manager->EmitByUv(EVENT_SERVICESTART, new MDnsServiceInfo(serviceInfo), ServiceCallback);
+        } else {
+            auto pair = new std::pair<int32_t, MDnsServiceInfo>(ErrorCodeTrans(retCode), serviceInfo);
+            manager->EmitByUv(EVENT_SERVICESTART, pair, ServiceCallbackWithError);
+        }
+    } else {
         NETMANAGER_EXT_LOGE("no event listener find %{public}s", EVENT_SERVICESTART);
-        return;
     }
-    if (retCode == 0) {
-        mdnsDisdicover->GetEventManager()->EmitByUv(EVENT_SERVICESTART, new MDnsServiceInfo(serviceInfo),
-                                                    ServiceCallback);
-        return;
+    // Found/lost events observed while StartDiscoverService was in flight must be delivered even when the
+    // application did not register a "discoveryStart" listener. Only a successful owned session flushes them.
+    if (ownsSession && retCode == NETMANAGER_EXT_SUCCESS) {
+        for (const auto &event : pendingEvents_) {
+            if (event.lost) {
+                EmitLostEvent(mdnsDisdicover, event.serviceInfo);
+            } else {
+                EmitFoundEvent(mdnsDisdicover, event.serviceInfo);
+            }
+        }
+        pendingEvents_.clear();
+    } else if (ownsSession) {
+        pendingEvents_.clear();
     }
-
-    auto pair = new std::pair<int32_t, MDnsServiceInfo>(ErrorCodeTrans(retCode), serviceInfo);
-    mdnsDisdicover->GetEventManager()->EmitByUv(EVENT_SERVICESTART, pair, ServiceCallbackWithError);
 }
 
 void MDnsDiscoveryObserver::EmitStopDiscover(const MDnsServiceInfo &serviceInfo, int32_t retCode)
@@ -95,55 +178,92 @@ void MDnsDiscoveryObserver::EmitStopDiscover(const MDnsServiceInfo &serviceInfo,
         NETMANAGER_EXT_LOGE("can not find MDnsDiscoveryInstance handle");
         return;
     }
-
-    if (!mdnsDisdicover->GetEventManager()->HasEventListener(EVENT_SERVICESTOP)) {
+    auto manager = mdnsDisdicover->GetEventManager();
+    if (!manager->HasEventListener(EVENT_SERVICESTOP)) {
+        {
+            std::lock_guard<ffrt::mutex> pendingLock(pendingMutex_);
+            if (retCode == NETMANAGER_EXT_SUCCESS || retCode == NET_MDNS_ERR_CALLBACK_NOT_FOUND) {
+                state_ = DiscoveryState::STOPPED;
+                pendingEvents_.clear();
+                ++startGeneration_;
+            }
+        }
         NETMANAGER_EXT_LOGE("no event listener find %{public}s", EVENT_SERVICESTOP);
         return;
     }
-    if (retCode == 0) {
-        mdnsDisdicover->GetEventManager()->EmitByUv(EVENT_SERVICESTOP, new MDnsServiceInfo(serviceInfo),
-                                                    ServiceCallback);
-        return;
+    {
+        std::lock_guard<ffrt::mutex> pendingLock(pendingMutex_);
+        // A failed Stop keeps the discovery active (client restores its callback), so only transition to
+        // STOPPED for terminal results.
+        if (retCode == NETMANAGER_EXT_SUCCESS || retCode == NET_MDNS_ERR_CALLBACK_NOT_FOUND) {
+            state_ = DiscoveryState::STOPPED;
+            pendingEvents_.clear();
+            ++startGeneration_;
+        }
+        if (retCode == NETMANAGER_EXT_SUCCESS) {
+            manager->EmitByUv(EVENT_SERVICESTOP, new MDnsServiceInfo(serviceInfo), ServiceCallback);
+        } else {
+            auto pair = new std::pair<int32_t, MDnsServiceInfo>(ErrorCodeTrans(retCode), serviceInfo);
+            manager->EmitByUv(EVENT_SERVICESTOP, pair, ServiceCallbackWithError);
+        }
     }
-    auto pair = new std::pair<int32_t, MDnsServiceInfo>(ErrorCodeTrans(retCode), serviceInfo);
-    mdnsDisdicover->GetEventManager()->EmitByUv(EVENT_SERVICESTOP, pair, ServiceCallbackWithError);
 }
 
 int32_t MDnsDiscoveryObserver::HandleServiceFound(const MDnsServiceInfo &serviceInfo, int32_t retCode)
 {
+    (void)retCode;
     std::shared_lock<std::shared_mutex> lock(MDnsDiscoveryInstance::discoverMutex_);
     MDnsDiscoveryInstance *mdnsDisdicover = MDnsDiscoveryInstance::GetDiscoveryInstance(this);
     if (mdnsDisdicover == nullptr || mdnsDisdicover->GetEventManager() == nullptr) {
         NETMANAGER_EXT_LOGE("can not find MDnsDiscoveryInstance handle");
         return NETMANAGER_EXT_ERR_INTERNAL;
     }
-
-    if (!mdnsDisdicover->GetEventManager()->HasEventListener(EVENT_SERVICEFOUND)) {
+    auto manager = mdnsDisdicover->GetEventManager();
+    if (!manager->HasEventListener(EVENT_SERVICEFOUND)) {
         NETMANAGER_EXT_LOGE("no event listener find %{public}s", EVENT_SERVICEFOUND);
         return NETMANAGER_EXT_ERR_INTERNAL;
     }
-
-    mdnsDisdicover->GetEventManager()->EmitByUv(EVENT_SERVICEFOUND, new MDnsServiceInfo(serviceInfo),
-                                                ServiceCallback);
+    std::lock_guard<ffrt::mutex> pendingLock(pendingMutex_);
+    if (state_ == DiscoveryState::STARTING) {
+        if (pendingEvents_.size() >= MDNS_MAX_PENDING_EVENTS) {
+            pendingEvents_.pop_front();
+        }
+        pendingEvents_.push_back(PendingEvent{false, serviceInfo});
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    if (state_ == DiscoveryState::STOPPED) {
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    EmitFoundEvent(mdnsDisdicover, serviceInfo);
     return NETMANAGER_EXT_SUCCESS;
 }
 
 int32_t MDnsDiscoveryObserver::HandleServiceLost(const MDnsServiceInfo &serviceInfo, int32_t retCode)
 {
+    (void)retCode;
     std::shared_lock<std::shared_mutex> lock(MDnsDiscoveryInstance::discoverMutex_);
     MDnsDiscoveryInstance *mdnsDisdicover = MDnsDiscoveryInstance::GetDiscoveryInstance(this);
     if (mdnsDisdicover == nullptr || mdnsDisdicover->GetEventManager() == nullptr) {
         NETMANAGER_EXT_LOGE("can not find MDnsDiscoveryInstance handle");
         return NETMANAGER_EXT_ERR_INTERNAL;
     }
-
-    if (!mdnsDisdicover->GetEventManager()->HasEventListener(EVENT_SERVICELOST)) {
+    auto manager = mdnsDisdicover->GetEventManager();
+    if (!manager->HasEventListener(EVENT_SERVICELOST)) {
         NETMANAGER_EXT_LOGE("no event listener find %{public}s", EVENT_SERVICELOST);
         return NETMANAGER_EXT_ERR_INTERNAL;
     }
-
-    mdnsDisdicover->GetEventManager()->EmitByUv(EVENT_SERVICELOST, new MDnsServiceInfo(serviceInfo),
-                                                ServiceCallback);
+    std::lock_guard<ffrt::mutex> pendingLock(pendingMutex_);
+    if (state_ == DiscoveryState::STARTING) {
+        if (pendingEvents_.size() >= MDNS_MAX_PENDING_EVENTS) {
+            pendingEvents_.pop_front();
+        }
+        pendingEvents_.push_back(PendingEvent{true, serviceInfo});
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    if (state_ == DiscoveryState::STOPPED) {
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    EmitLostEvent(mdnsDisdicover, serviceInfo);
     return NETMANAGER_EXT_SUCCESS;
 }
 

@@ -21,6 +21,11 @@ ohos_fuzztest("MDnsClientFuzzTest") {
   fuzz_config_file =
       "$NETMANAGER_EXT_ROOT/test/mdnsmanager/fuzztest/mdnsclient_fuzzer"
   _cfi_blocklist_path = "$NETMANAGER_EXT_ROOT/test/mdnsmanager/fuzztest/mdnsclient_fuzzer/cfi_blocklist.txt"
+  sanitize = {
+    cfi = true
+    cfi_cross_dso = true
+    debug = true
+  }
 
   include_dirs = [
     "$NETMANAGER_EXT_ROOT/interfaces/innerkits/mdnsclient",
@@ -53,6 +58,7 @@ ohos_fuzztest("MDnsClientFuzzTest") {
   external_deps = [
     "c_utils:utils",
     "common_event_service:cesfwk_innerkits",
+    "ffrt:libffrt",
     "hilog:libhilog",
     "ipc:ipc_core",
     "netmanager_base:net_conn_manager_if",
