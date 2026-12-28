@@ -119,6 +119,12 @@
 - ✅ 修复落点：`frameworks/native/mdnsclient/src/mdns_client.cpp`（Start 先占位 `STARTING` entry，IPC 失败回滚；Stop 命中 `STARTING/STOPPING` 通过 registry cv 等待，IPC 全程不持 registry/dispatcher 锁，移除 dead restore 分支；`MDnsDiscoveryDispatcher` 缓存 found/lost 状态，事件与 replay 入队后单线程 drain，锁内只改状态/快照回调，调用 callback 前校验仍注册以支持回调内 Stop 中断；SA 死亡清空 foundServices_ 缓存避免旧服务回放）。
 - 验证要点：`mdns_manager_test` 新增 `StartStopDiscoverRaceTest001`（阻塞 mock IPC 重现 Start/Stop 竞态）、`StartDiscoverReplayFoundTest001`（同类型第二订阅者收到既有 found，后续 lost 同步）与 `StartDiscoverReplayReentrantStopTest`（replay 回调内 Stop 中断后续回放）；XTS `NetworkManagerMdnsTest` 全量复跑。
 
+### mDNS 合并发现订阅不补发当前服务（静态 XTS OnServiceFound 偶发超时）
+- ❌ 现象：静态 XTS `testTelephonyNetManagerOnServiceFound_static_0100` 单独跑可通过、与前面用例连续跑时偶发 70s 超时；`testTelephonyNetManagerOnServiceLost_static_0100` 必现超时。
+- 根因：2026-12-21 引入共享 discovery dispatcher 后，同进程同 serviceType 新回调仅挂到现有 dispatcher，只收未来事件；前序用例遗留 active discovery 且服务已 discovered 时，新回调在 FOUND 之后才加入，错过事件且服务端不重放。另静态用例自身存在历史时序问题（2026-10-26 引入）：`OnServiceLost_static_0100` 先 200ms stop 再 3s remove，导致发现已停止后收不到 lost；该用例属非兼容性用例修改范围，XTS 用例保持不修改。
+- ✅ 修复落点：`frameworks/native/mdnsclient/src/mdns_client.cpp`（`MDnsDiscoveryDispatcher` 新增 `knownServices_` 快照上限 256，FOUND/LOST 成功事件入队时更新/删除；`AddCallback` 在 `stateMutex_ -> registry.mutex` 下原子注册并捕获快照，向新回调补发当前 live found，不补发 lost；replay 走有序 `eventQueue_` 且溢出时优先保留、不驱逐旧回调数据事件）；XTS 用例未修改，仅修复产品侧订阅补发行为。
+- 验证要点：`mdns_manager_test` 154/154（新增 `StartDiscoverReplayLatestPayloadTest`/`StartDiscoverReplayReentrantAttachTest`/`StartDiscoverReplayQueuedLostBeforeAttachTest`/`StartDiscoverReplayPartialStopTest`，更新 `StartDiscoverReplayFoundTest001`）；`mdns_protocol_test` 7/7；`MDnsClientFuzzTest` 1/1；静态 XTS `ActsNetworkMgrMdnsStaticTest;ActsNetworkMgrMdnsNoNetStaticTest` 连续两轮 `OnServiceFound_static_0100` 通过（`OnServiceLost_static_0100` 仍因静态用例自身先 stop 后 remove 时序失败）；动态 XTS `ActsNetworkMgrMdnsTest;ActsNetworkMgrMdnsNoNetTest` 123/123。
+
 ### mDNS review 第二轮 — 锁内 IPC/回调死锁与队列/缓存资源放大修复
 - ❌ 现象：client Stop 持 typeMutex 做 IPC 且 replay 持 eventMutex，遇到服务端 Stop 同步 lost 回调形成 ABBA/重入死锁；协议 `ProcessAnswer`/listener finished 持协议锁执行 `RunTaskQueue`，回调仍可能在协议锁内同步 IPC；失败/超限注册结果入无界 taskQueue 且 capture 完整 TXT；缓存无 TTL clamp/满容量不淘汰且 A 记录逐条线性扫 cacheMap，响应构造逐条 `ToBytes` O(n²)。
 - 根因：网络回调路径存在“锁顺序依赖 + 锁内外部调用”，资源上限只限单条/单容器条数未限队列、总字节、TTL，admission 循环重复全表扫描。

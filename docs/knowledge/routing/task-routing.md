@@ -48,6 +48,7 @@
 | mDNS 空 QNAME 全匹配放大/响应无上限 | `mdns_packet_parser.cpp`（拒绝空 QNAME）、`mdns_protocol_impl.cpp`（精确匹配+响应记录/字节上限） | DTS2026120360992 |
 | mDNS fuzz 卡死/`AddTask` 长时间无进展 | `mdns_socket_listener.cpp`（ctrlPair 非阻塞 + TriggerRefresh 非阻塞写）、`mdns_protocol_impl.cpp`（Register 入口启动 listener） | MDnsClientFuzzTest 卡死 |
 | mDNS 发现 serviceFound 超时/Start 后 Stop 报 2204002/后续发现收不到事件 | `frameworks/native/mdnsclient/src/mdns_client.cpp`（STARTING/ACTIVE/STOPPING + cv 串行、IPC 锁外、dispatcher 队列 drain/缓存回放） | NetworkManagerMdnsTest OnServiceFound0100 |
+| mDNS 同 serviceType 第二订阅者收不到已发现服务（静态 XTS OnServiceFound 偶发超时）；OnServiceLost 先 stop 后 remove 超时为静态用例自身历史时序问题（XTS 用例不修改） | `frameworks/native/mdnsclient/src/mdns_client.cpp`（`knownServices_` 快照 + `AddCallback` 原子注册补发 live found） | mDNS 合并发现订阅不补发当前服务 |
 | mDNS 锁内回调/IPC 死锁、缓存/任务队列资源放大 | `frameworks/native/mdnsclient/src/mdns_client.cpp`（锁外 IPC/回放）、`services/mdnsmanager/src/mdns_protocol_impl.cpp`（锁外 RunTaskQueue、TTL/容量/字节/Resolve 配额、响应估算、callback 可用性过滤） | review 第二轮 P0/P1 |
 
 ## 3. 按 SA 路由（服务类与 profile 实位）

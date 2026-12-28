@@ -282,15 +282,19 @@ public:
     int32_t HandleServiceFound(const MDnsServiceInfo &info, int32_t retCode) override
     {
         foundCount++;
+        foundServices.emplace_back(info);
         return NETMANAGER_EXT_SUCCESS;
     }
     int32_t HandleServiceLost(const MDnsServiceInfo &info, int32_t retCode) override
     {
         lostCount++;
+        lostServices.emplace_back(info);
         return NETMANAGER_EXT_SUCCESS;
     }
     int foundCount = 0;
     int lostCount = 0;
+    std::vector<MDnsServiceInfo> foundServices;
+    std::vector<MDnsServiceInfo> lostServices;
 };
 
 class MDnsClientResumeTest : public testing::Test {
@@ -2818,10 +2822,10 @@ HWTEST_F(MDnsClientTest, StartDiscoverReplayFoundTest001, TestSize.Level1)
     ASSERT_EQ(client.StartDiscoverService(serviceType, cb2), NETMANAGER_EXT_SUCCESS);
     EXPECT_EQ(mock->GetStartCount(), 1);
     EXPECT_EQ(count1->foundCount, 1);
-    // New subscribers only receive future events (legacy NAPI semantics); no historical replay.
-    EXPECT_EQ(count2->foundCount, 0);
-    ASSERT_EQ(dispatcher->HandleServiceFound(info, NETMANAGER_EXT_SUCCESS), NETMANAGER_EXT_SUCCESS);
     EXPECT_EQ(count2->foundCount, 1);
+    ASSERT_EQ(dispatcher->HandleServiceFound(info, NETMANAGER_EXT_SUCCESS), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(count1->foundCount, 2);
+    EXPECT_EQ(count2->foundCount, 2);
     ASSERT_EQ(dispatcher->HandleServiceLost(info, NETMANAGER_EXT_SUCCESS), NETMANAGER_EXT_SUCCESS);
     EXPECT_EQ(count1->lostCount, 1);
     EXPECT_EQ(count2->lostCount, 1);
@@ -2830,6 +2834,181 @@ HWTEST_F(MDnsClientTest, StartDiscoverReplayFoundTest001, TestSize.Level1)
     EXPECT_EQ(client.StopDiscoverService(cb1), NETMANAGER_EXT_SUCCESS);
     EXPECT_EQ(client.StopDiscoverService(cb2), NETMANAGER_EXT_SUCCESS);
     EXPECT_EQ(mock->GetStopCount(), 0);
+    EXPECT_EQ(client.StopDiscoverService(cb3), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(mock->GetStopCount(), 1);
+}
+
+HWTEST_F(MDnsClientTest, StartDiscoverReplayLatestPayloadTest, TestSize.Level1)
+{
+    sptr<MockMdnsServiceProxy> mock = sptr<MockMdnsServiceProxy>::MakeSptr();
+    ASSERT_NE(mock, nullptr);
+    MDnsClient client;
+    client.mdnsService_ = sptr<IMdnsService>(mock);
+    std::string serviceType = "_replaypayload._tcp";
+    sptr<MDnsCountingDiscoveryCallback> cb1 = new (std::nothrow) MDnsCountingDiscoveryCallback();
+    sptr<MDnsCountingDiscoveryCallback> cb2 = new (std::nothrow) MDnsCountingDiscoveryCallback();
+    ASSERT_NE(cb1, nullptr);
+    ASSERT_NE(cb2, nullptr);
+    ASSERT_EQ(client.StartDiscoverService(serviceType, cb1), NETMANAGER_EXT_SUCCESS);
+    sptr<IDiscoveryCallback> dispatcher = mock->GetStartedCallback();
+    ASSERT_NE(dispatcher, nullptr);
+    MDnsServiceInfo oldInfo;
+    oldInfo.name = "svcPayload";
+    oldInfo.type = serviceType;
+    oldInfo.addr = "10.0.0.1";
+    oldInfo.port = 1111;
+    MDnsServiceInfo newInfo = oldInfo;
+    newInfo.addr = "10.0.0.2";
+    newInfo.port = 2222;
+    newInfo.txtRecord = TxtRecordEncoded{'n', 'e', 'w'};
+    ASSERT_EQ(dispatcher->HandleServiceFound(oldInfo, NETMANAGER_EXT_SUCCESS), NETMANAGER_EXT_SUCCESS);
+    ASSERT_EQ(dispatcher->HandleServiceFound(newInfo, NETMANAGER_EXT_SUCCESS), NETMANAGER_EXT_SUCCESS);
+    ASSERT_EQ(client.StartDiscoverService(serviceType, cb2), NETMANAGER_EXT_SUCCESS);
+    ASSERT_EQ(cb2->foundCount, 1);
+    ASSERT_EQ(cb2->foundServices.size(), 1u);
+    EXPECT_EQ(cb2->foundServices[0].addr, newInfo.addr);
+    EXPECT_EQ(cb2->foundServices[0].port, newInfo.port);
+    EXPECT_EQ(cb2->foundServices[0].txtRecord, newInfo.txtRecord);
+    EXPECT_EQ(cb1->foundCount, 2);
+    EXPECT_EQ(client.StopDiscoverService(cb1), NETMANAGER_EXT_SUCCESS);
+    ASSERT_EQ(client.StartDiscoverService(serviceType, cb1), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(cb1->foundCount, 3);
+    ASSERT_EQ(client.StartDiscoverService(serviceType, cb2), NET_MDNS_ERR_CALLBACK_DUPLICATED);
+    EXPECT_EQ(client.StopDiscoverService(cb2), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(client.StopDiscoverService(cb1), NETMANAGER_EXT_SUCCESS);
+}
+
+class MDnsReentrantAttachCallback : public DiscoveryCallbackStub {
+public:
+    int32_t HandleStartDiscover(const MDnsServiceInfo &info, int32_t retCode) override
+    {
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    int32_t HandleStopDiscover(const MDnsServiceInfo &info, int32_t retCode) override
+    {
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    int32_t HandleServiceFound(const MDnsServiceInfo &info, int32_t retCode) override
+    {
+        foundCount++;
+        if (!triggered && client != nullptr && dispatcher != nullptr && target != nullptr) {
+            triggered = true;
+            MDnsClient *targetClient = client;
+            sptr<IDiscoveryCallback> targetDispatcher = dispatcher;
+            sptr<IDiscoveryCallback> targetCb = target;
+            if (queueLostFirst) {
+                lostRet = targetDispatcher->HandleServiceLost(info, NETMANAGER_EXT_SUCCESS);
+            }
+            startRet = targetClient->StartDiscoverService(info.type, targetCb);
+        }
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    int32_t HandleServiceLost(const MDnsServiceInfo &info, int32_t retCode) override
+    {
+        lostCount++;
+        return NETMANAGER_EXT_SUCCESS;
+    }
+    MDnsClient *client = nullptr;
+    sptr<IDiscoveryCallback> dispatcher;
+    sptr<IDiscoveryCallback> target;
+    bool queueLostFirst = false;
+    bool triggered = false;
+    int foundCount = 0;
+    int lostCount = 0;
+    int32_t startRet = NETMANAGER_EXT_ERR_INTERNAL;
+    int32_t lostRet = NETMANAGER_EXT_ERR_INTERNAL;
+};
+
+HWTEST_F(MDnsClientTest, StartDiscoverReplayReentrantAttachTest, TestSize.Level1)
+{
+    sptr<MockMdnsServiceProxy> mock = sptr<MockMdnsServiceProxy>::MakeSptr();
+    ASSERT_NE(mock, nullptr);
+    MDnsClient client;
+    client.mdnsService_ = sptr<IMdnsService>(mock);
+    std::string serviceType = "_replayattach._tcp";
+    sptr<MDnsReentrantAttachCallback> cb1 = new (std::nothrow) MDnsReentrantAttachCallback();
+    sptr<MDnsCountingDiscoveryCallback> cb2 = new (std::nothrow) MDnsCountingDiscoveryCallback();
+    ASSERT_NE(cb1, nullptr);
+    ASSERT_NE(cb2, nullptr);
+    ASSERT_EQ(client.StartDiscoverService(serviceType, cb1), NETMANAGER_EXT_SUCCESS);
+    cb1->client = &client;
+    cb1->dispatcher = mock->GetStartedCallback();
+    cb1->target = cb2;
+    ASSERT_NE(cb1->dispatcher, nullptr);
+    MDnsServiceInfo info;
+    info.name = "svcAttach";
+    info.type = serviceType;
+    info.port = DEMO_PORT;
+    ASSERT_EQ(cb1->dispatcher->HandleServiceFound(info, NETMANAGER_EXT_SUCCESS), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(cb1->foundCount, 1);
+    EXPECT_EQ(cb1->startRet, NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(cb2->foundCount, 1);
+    EXPECT_EQ(mock->GetStartCount(), 1);
+    EXPECT_EQ(client.StopDiscoverService(cb1), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(client.StopDiscoverService(cb2), NETMANAGER_EXT_SUCCESS);
+}
+
+HWTEST_F(MDnsClientTest, StartDiscoverReplayQueuedLostBeforeAttachTest, TestSize.Level1)
+{
+    sptr<MockMdnsServiceProxy> mock = sptr<MockMdnsServiceProxy>::MakeSptr();
+    ASSERT_NE(mock, nullptr);
+    MDnsClient client;
+    client.mdnsService_ = sptr<IMdnsService>(mock);
+    std::string serviceType = "_replaylostq._tcp";
+    sptr<MDnsReentrantAttachCallback> cb1 = new (std::nothrow) MDnsReentrantAttachCallback();
+    sptr<MDnsCountingDiscoveryCallback> cb2 = new (std::nothrow) MDnsCountingDiscoveryCallback();
+    ASSERT_NE(cb1, nullptr);
+    ASSERT_NE(cb2, nullptr);
+    ASSERT_EQ(client.StartDiscoverService(serviceType, cb1), NETMANAGER_EXT_SUCCESS);
+    cb1->client = &client;
+    cb1->dispatcher = mock->GetStartedCallback();
+    cb1->target = cb2;
+    cb1->queueLostFirst = true;
+    ASSERT_NE(cb1->dispatcher, nullptr);
+    MDnsServiceInfo info;
+    info.name = "svcLostBeforeAttach";
+    info.type = serviceType;
+    info.port = DEMO_PORT;
+    ASSERT_EQ(cb1->dispatcher->HandleServiceFound(info, NETMANAGER_EXT_SUCCESS), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(cb1->lostRet, NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(cb1->startRet, NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(cb1->foundCount, 1);
+    EXPECT_EQ(cb1->lostCount, 1);
+    EXPECT_EQ(cb2->foundCount, 0);
+    EXPECT_EQ(cb2->lostCount, 0);
+    EXPECT_EQ(client.StopDiscoverService(cb1), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(client.StopDiscoverService(cb2), NETMANAGER_EXT_SUCCESS);
+}
+
+HWTEST_F(MDnsClientTest, StartDiscoverReplayPartialStopTest, TestSize.Level1)
+{
+    sptr<MockMdnsServiceProxy> mock = sptr<MockMdnsServiceProxy>::MakeSptr();
+    ASSERT_NE(mock, nullptr);
+    MDnsClient client;
+    client.mdnsService_ = sptr<IMdnsService>(mock);
+    std::string serviceType = "_replaypartial._tcp";
+    sptr<MDnsCountingDiscoveryCallback> cb1 = new (std::nothrow) MDnsCountingDiscoveryCallback();
+    sptr<MDnsCountingDiscoveryCallback> cb2 = new (std::nothrow) MDnsCountingDiscoveryCallback();
+    sptr<MDnsCountingDiscoveryCallback> cb3 = new (std::nothrow) MDnsCountingDiscoveryCallback();
+    ASSERT_NE(cb1, nullptr);
+    ASSERT_NE(cb2, nullptr);
+    ASSERT_NE(cb3, nullptr);
+    ASSERT_EQ(client.StartDiscoverService(serviceType, cb1), NETMANAGER_EXT_SUCCESS);
+    sptr<IDiscoveryCallback> dispatcher = mock->GetStartedCallback();
+    ASSERT_NE(dispatcher, nullptr);
+    MDnsServiceInfo info;
+    info.name = "svcPartial";
+    info.type = serviceType;
+    info.port = DEMO_PORT;
+    ASSERT_EQ(dispatcher->HandleServiceFound(info, NETMANAGER_EXT_SUCCESS), NETMANAGER_EXT_SUCCESS);
+    ASSERT_EQ(client.StartDiscoverService(serviceType, cb2), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(cb2->foundCount, 1);
+    ASSERT_EQ(client.StopDiscoverService(cb1), NETMANAGER_EXT_SUCCESS);
+    ASSERT_EQ(mock->GetStopCount(), 0);
+    ASSERT_EQ(client.StartDiscoverService(serviceType, cb3), NETMANAGER_EXT_SUCCESS);
+    EXPECT_EQ(cb2->foundCount, 1);
+    EXPECT_EQ(cb3->foundCount, 1);
+    EXPECT_EQ(client.StopDiscoverService(cb2), NETMANAGER_EXT_SUCCESS);
     EXPECT_EQ(client.StopDiscoverService(cb3), NETMANAGER_EXT_SUCCESS);
     EXPECT_EQ(mock->GetStopCount(), 1);
 }

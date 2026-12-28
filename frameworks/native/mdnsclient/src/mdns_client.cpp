@@ -44,6 +44,7 @@ namespace NetManagerStandard {
 namespace {
 class MDnsDiscoveryDispatcher;
 constexpr size_t MDNS_MAX_CLIENT_EVENT_QUEUE = 256;
+constexpr size_t MDNS_MAX_CLIENT_KNOWN_SERVICES = 256;
 
 enum class DiscoveryEntryState {
     STARTING,
@@ -119,26 +120,52 @@ public:
         return EnqueueEvent(EventKind::LOST, serviceInfo, retCode, nullptr);
     }
 
-    // Attach another local callback to the active shared dispatcher. No historical serviceFound replay
-    // is delivered here: this matches the legacy NAPI behavior (new subscribers only receive future events).
+    // Attach another local callback to the active shared dispatcher and replay the current live service
+    // snapshot to that callback only. Registration and snapshot capture are atomic under
+    // stateMutex_ -> registry.mutex, matching EnqueueEvent's lock order.
     CallbackAddResult AddCallback(const sptr<IDiscoveryCallback> &cb)
     {
-        auto &registry = DiscoveryRegistry::GetInstance();
-        std::lock_guard<std::mutex> registryLock(registry.mutex);
-        for (const auto &entry : registry.entries) {
-            for (const auto &registered : entry.second.callbacks) {
-                if (IsSameCallback(registered, cb)) {
-                    return CallbackAddResult::DUPLICATED;
+        bool needDrain = false;
+        {
+            std::lock_guard<ffrt::mutex> stateLock(stateMutex_);
+            auto &registry = DiscoveryRegistry::GetInstance();
+            std::lock_guard<std::mutex> registryLock(registry.mutex);
+            for (const auto &entry : registry.entries) {
+                for (const auto &registered : entry.second.callbacks) {
+                    if (IsSameCallback(registered, cb)) {
+                        return CallbackAddResult::DUPLICATED;
+                    }
                 }
             }
+            auto iter = registry.entries.find(serviceType_);
+            if (iter == registry.entries.end() || iter->second.dispatcher == nullptr ||
+                iter->second.dispatcher.GetRefPtr() != this ||
+                iter->second.state != DiscoveryEntryState::ACTIVE) {
+                return CallbackAddResult::RETRY;
+            }
+            iter->second.callbacks.emplace_back(cb);
+            if (!knownServices_.empty()) {
+                DeliveryEvent event;
+                event.kind = EventKind::FOUND;
+                event.retCode = NETMANAGER_EXT_SUCCESS;
+                event.callbacks.emplace_back(cb);
+                event.replayServices.reserve(knownServices_.size());
+                std::vector<const KnownService *> ordered;
+                ordered.reserve(knownServices_.size());
+                for (const auto &item : knownServices_) {
+                    ordered.emplace_back(&item.second);
+                }
+                std::sort(ordered.begin(), ordered.end(),
+                    [](const KnownService *lhs, const KnownService *rhs) { return lhs->order < rhs->order; });
+                for (const auto *item : ordered) {
+                    event.replayServices.emplace_back(item->serviceInfo);
+                }
+                needDrain = PushEventLocked(std::move(event));
+            }
         }
-        auto iter = registry.entries.find(serviceType_);
-        if (iter == registry.entries.end() || iter->second.dispatcher == nullptr ||
-            iter->second.dispatcher.GetRefPtr() != this ||
-            iter->second.state != DiscoveryEntryState::ACTIVE) {
-            return CallbackAddResult::RETRY;
+        if (needDrain) {
+            DrainEvents();
         }
-        iter->second.callbacks.emplace_back(cb);
         return CallbackAddResult::ADDED;
     }
 
@@ -150,11 +177,17 @@ public:
     }
 
 private:
+    struct KnownService {
+        MDnsServiceInfo serviceInfo;
+        uint64_t order = 0;
+    };
+
     struct DeliveryEvent {
         EventKind kind = EventKind::START;
         MDnsServiceInfo serviceInfo;
         int32_t retCode = NETMANAGER_EXT_SUCCESS;
         std::vector<sptr<IDiscoveryCallback>> callbacks;
+        std::vector<MDnsServiceInfo> replayServices;
     };
 
     static std::string ServiceKey(const MDnsServiceInfo &serviceInfo)
@@ -162,15 +195,90 @@ private:
         return serviceInfo.type + MDNS_DOMAIN_SPLITER_STR + serviceInfo.name;
     }
 
+    static bool IsReplayEvent(const DeliveryEvent &event)
+    {
+        return !event.replayServices.empty();
+    }
+
+    void UpdateKnownServicesLocked(EventKind kind, const MDnsServiceInfo &serviceInfo, int32_t retCode)
+    {
+        if (retCode != NETMANAGER_EXT_SUCCESS || (kind != EventKind::FOUND && kind != EventKind::LOST)) {
+            return;
+        }
+        std::string key = ServiceKey(serviceInfo);
+        if (kind == EventKind::LOST) {
+            knownServices_.erase(key);
+            if (knownServices_.size() < MDNS_MAX_CLIENT_KNOWN_SERVICES) {
+                knownServiceLimitLogged_ = false;
+            }
+            return;
+        }
+        auto iter = knownServices_.find(key);
+        if (iter == knownServices_.end() && knownServices_.size() >= MDNS_MAX_CLIENT_KNOWN_SERVICES) {
+            auto oldest = std::min_element(knownServices_.begin(), knownServices_.end(),
+                [](const auto &lhs, const auto &rhs) { return lhs.second.order < rhs.second.order; });
+            if (oldest != knownServices_.end()) {
+                knownServices_.erase(oldest);
+            }
+            if (!knownServiceLimitLogged_) {
+                NETMGR_EXT_LOG_W("mdns_log known service snapshot reached limit:[%{public}zu], evict oldest",
+                    MDNS_MAX_CLIENT_KNOWN_SERVICES);
+                knownServiceLimitLogged_ = true;
+            }
+        }
+        knownServices_[key] = KnownService{serviceInfo, ++knownServiceOrder_};
+    }
+
+    bool PushEventLocked(DeliveryEvent &&event)
+    {
+        if (eventQueue_.size() < MDNS_MAX_CLIENT_EVENT_QUEUE) {
+            eventQueue_.emplace_back(std::move(event));
+            return true;
+        }
+        bool coalesced = false;
+        if (!IsReplayEvent(event)) {
+            coalesced = TryCoalesceEventLocked(event);
+        }
+        if (coalesced) {
+            return true;
+        }
+        if (!overflowLogged_) {
+            NETMGR_EXT_LOG_W("mdns_log discovery event queue reached limit:[%{public}zu], coalesce/drop",
+                MDNS_MAX_CLIENT_EVENT_QUEUE);
+            overflowLogged_ = true;
+        }
+        if (IsReplayEvent(event)) {
+            auto replayIt = std::find_if(eventQueue_.begin(), eventQueue_.end(),
+                [](const DeliveryEvent &item) { return IsReplayEvent(item); });
+            if (replayIt == eventQueue_.end()) {
+                return false;
+            }
+            eventQueue_.erase(replayIt);
+        } else {
+            auto dropIt = std::find_if(eventQueue_.begin(), eventQueue_.end(),
+                [](const DeliveryEvent &item) {
+                    return !IsReplayEvent(item) &&
+                        (item.kind == EventKind::FOUND || item.kind == EventKind::LOST);
+                });
+            if (dropIt == eventQueue_.end()) {
+                return false;
+            }
+            eventQueue_.erase(dropIt);
+        }
+        eventQueue_.emplace_back(std::move(event));
+        return true;
+    }
+
     bool TryCoalesceEventLocked(const DeliveryEvent &event)
     {
-        if ((event.kind != EventKind::FOUND && event.kind != EventKind::LOST) || eventQueue_.empty()) {
+        if ((event.kind != EventKind::FOUND && event.kind != EventKind::LOST) || IsReplayEvent(event) ||
+            eventQueue_.empty()) {
             return false;
         }
         // Only merge with the adjacent tail event of the same kind/service. Searching the whole queue could
         // merge a new FOUND ahead of an intervening LOST and invert the final application state.
         auto &queued = eventQueue_.back();
-        if (queued.kind != event.kind || queued.retCode != event.retCode ||
+        if (IsReplayEvent(queued) || queued.kind != event.kind || queued.retCode != event.retCode ||
             ServiceKey(queued.serviceInfo) != ServiceKey(event.serviceInfo)) {
             return false;
         }
@@ -191,6 +299,7 @@ private:
     {
         {
             std::lock_guard<ffrt::mutex> stateLock(stateMutex_);
+            UpdateKnownServicesLocked(kind, serviceInfo, retCode);
             DeliveryEvent event;
             event.kind = kind;
             event.serviceInfo = serviceInfo;
@@ -200,27 +309,7 @@ private:
             } else {
                 event.callbacks = GetCallbacks();
             }
-            bool coalesced = false;
-            if (eventQueue_.size() >= MDNS_MAX_CLIENT_EVENT_QUEUE) {
-                coalesced = TryCoalesceEventLocked(event);
-                if (!coalesced) {
-                    auto dropIt = std::find_if(eventQueue_.begin(), eventQueue_.end(),
-                        [](const DeliveryEvent &item) {
-                            return item.kind == EventKind::FOUND || item.kind == EventKind::LOST;
-                        });
-                    if (dropIt != eventQueue_.end()) {
-                        eventQueue_.erase(dropIt);
-                    }
-                }
-                if (!overflowLogged_) {
-                    NETMGR_EXT_LOG_W("mdns_log discovery event queue reached limit:[%{public}zu], coalesce/drop",
-                        MDNS_MAX_CLIENT_EVENT_QUEUE);
-                    overflowLogged_ = true;
-                }
-            }
-            if (!coalesced && eventQueue_.size() < MDNS_MAX_CLIENT_EVENT_QUEUE) {
-                eventQueue_.emplace_back(std::move(event));
-            }
+            (void)PushEventLocked(std::move(event));
         }
         DrainEvents();
         return NETMANAGER_EXT_SUCCESS;
@@ -248,6 +337,17 @@ private:
                 }
                 event = std::move(eventQueue_.front());
                 eventQueue_.pop_front();
+            }
+            if (IsReplayEvent(event)) {
+                for (const auto &info : event.replayServices) {
+                    for (const auto &cb : event.callbacks) {
+                        if (!IsCallbackRegistered(cb)) {
+                            continue;
+                        }
+                        cb->HandleServiceFound(info, event.retCode);
+                    }
+                }
+                continue;
             }
             for (const auto &cb : event.callbacks) {
                 if (!IsCallbackRegistered(cb)) {
@@ -304,7 +404,10 @@ private:
     mutable ffrt::mutex stateMutex_;
     bool dispatching_ = false;
     bool overflowLogged_ = false;
+    bool knownServiceLimitLogged_ = false;
+    uint64_t knownServiceOrder_ = 0;
     std::deque<DeliveryEvent> eventQueue_;
+    std::map<std::string, KnownService> knownServices_;
 };
 } // namespace
 
