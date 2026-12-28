@@ -13,7 +13,7 @@
 
 use ani_rs::business_error::BusinessError;
 
-use crate::bridge::{EthernetDeviceInfos, InterfaceConfiguration, MacAddressInfo};
+use crate::bridge::{EthernetDeviceInfos, EthernetIfaceConfig, InterfaceConfiguration, MacAddressInfo};
 use crate::wrapper::{convert_to_business_error, EthernetClient};
 
 #[ani_rs::native]
@@ -49,6 +49,11 @@ pub fn get_iface_config(iface: String) -> Result<InterfaceConfiguration, Busines
 #[ani_rs::native]
 pub fn set_iface_config(iface: String, config: InterfaceConfiguration) -> Result<(), BusinessError> {
     EthernetClient::set_iface_config(iface, config).map_err(convert_to_business_error)
+}
+
+#[ani_rs::native]
+pub fn get_ethernet_iface_config(iface: String) -> Result<EthernetIfaceConfig, BusinessError> {
+    EthernetClient::get_ethernet_iface_config(iface).map_err(convert_to_business_error)
 }
 
 #[ani_rs::native]

@@ -12,9 +12,16 @@
 // limitations under the License.
 
 use ani_rs::business_error::BusinessError;
-use crate::bridge::{EthernetDeviceInfos, HttpProxy, InterfaceConfiguration, MacAddressInfo};
-use ffi::{HttpProxyAni, InterfaceConfigurationAni, EthernetDeviceInfosAni, MacAddressInfoAni};
+use crate::bridge::{EthernetDeviceInfos, EthernetIfaceConfig, HttpProxy, InterfaceConfiguration, IpInfo, MacAddressInfo,
+    NetAddress};
+use ffi::{EthernetDeviceInfosAni, EthernetIfaceConfigAni, HttpProxyAni, InterfaceConfigurationAni, IpInfoAni,
+    MacAddressInfoAni, NetAddressAni};
 use crate::register::{execute_interface_added, execute_interface_removed, execute_interface_changed};
+
+const MODE_IPV6_INHERIT: i32 = -1;
+const IPSET_MODE_MIN: i32 = 0;
+const IPSET_MODE_MAX: i32 = 3;
+const NET_ADDRESS_FAMILY_IPV4: i32 = 1;
 
 pub struct EthernetClient;
 
@@ -69,6 +76,15 @@ impl EthernetClient {
             return Err(ret);
         }
         Ok(iface_config.into())
+    }
+
+    pub fn get_ethernet_iface_config(iface: String) -> Result<EthernetIfaceConfig, i32> {
+        let mut config = EthernetIfaceConfigAni::new();
+        let ret = unsafe { ffi::GetEthernetIfaceConfig(&iface, &mut config) };
+        if ret != 0 {
+            return Err(ret);
+        }
+        Ok(config.into())
     }
 
     pub fn set_iface_config(iface: String, config: InterfaceConfiguration) -> Result<(), i32> {
@@ -166,6 +182,7 @@ impl InterfaceConfigurationAni {
             net_mask: String::new(),
             dns_servers: String::new(),
             http_proxy: HttpProxyAni::new(),
+            mode_ipv6: MODE_IPV6_INHERIT,
         }
     }
 }
@@ -183,6 +200,7 @@ impl From<InterfaceConfiguration> for InterfaceConfigurationAni {
                 Some(proxy) => proxy.into(),
                 None => HttpProxyAni::new(),
             },
+            mode_ipv6: value.mode_ipv6.map(Into::into).unwrap_or(MODE_IPV6_INHERIT),
         }
     }
 }
@@ -197,6 +215,79 @@ impl From<InterfaceConfigurationAni> for InterfaceConfiguration {
             net_mask: value.net_mask,
             dns_servers: value.dns_servers,
             http_proxy: if value.http_proxy.host.is_empty() { None } else { Some(value.http_proxy.into()) },
+            mode_ipv6: if (IPSET_MODE_MIN..=IPSET_MODE_MAX).contains(&value.mode_ipv6) {
+                Some(value.mode_ipv6.into())
+            } else {
+                None
+            },
+        }
+    }
+}
+
+impl NetAddressAni {
+    pub fn new() -> Self {
+        Self {
+            address: String::new(),
+            family: NET_ADDRESS_FAMILY_IPV4,
+            port: 0,
+        }
+    }
+}
+
+impl From<NetAddressAni> for NetAddress {
+    fn from(value: NetAddressAni) -> Self {
+        Self {
+            address: value.address,
+            family: Some(if value.family == 0 { NET_ADDRESS_FAMILY_IPV4 } else { value.family }),
+            port: Some(value.port),
+        }
+    }
+}
+
+impl IpInfoAni {
+    pub fn new() -> Self {
+        Self {
+            mode: 0,
+            ip_addresses: Vec::new(),
+            gateway: Vec::new(),
+            netmask: Vec::new(),
+            dns: Vec::new(),
+            dhcp_server_ip: NetAddressAni::new(),
+            lease_duration: 0,
+        }
+    }
+}
+
+impl From<IpInfoAni> for IpInfo {
+    fn from(value: IpInfoAni) -> Self {
+        Self {
+            mode: value.mode.into(),
+            ip_addresses: value.ip_addresses.into_iter().map(Into::into).collect(),
+            gateway: value.gateway.into_iter().map(Into::into).collect(),
+            net_mask: value.netmask.into_iter().map(Into::into).collect(),
+            dns_servers: value.dns.into_iter().map(Into::into).collect(),
+            dhcp_server_i_p: value.dhcp_server_ip.into(),
+            lease_duration: value.lease_duration,
+        }
+    }
+}
+
+impl EthernetIfaceConfigAni {
+    pub fn new() -> Self {
+        Self {
+            iface: String::new(),
+            ipv4_info: IpInfoAni::new(),
+            ipv6_info: IpInfoAni::new(),
+        }
+    }
+}
+
+impl From<EthernetIfaceConfigAni> for EthernetIfaceConfig {
+    fn from(value: EthernetIfaceConfigAni) -> Self {
+        Self {
+            iface: value.iface,
+            ipv4_info: value.ipv4_info.into(),
+            ipv6_info: value.ipv6_info.into(),
         }
     }
 }
@@ -270,6 +361,29 @@ pub(crate) mod ffi {
         pub net_mask: String,
         pub dns_servers: String,
         pub http_proxy: HttpProxyAni,
+        pub mode_ipv6: i32,
+    }
+
+    struct NetAddressAni {
+        pub address: String,
+        pub family: i32,
+        pub port: i32,
+    }
+
+    struct IpInfoAni {
+        pub mode: i32,
+        pub ip_addresses: Vec<NetAddressAni>,
+        pub gateway: Vec<NetAddressAni>,
+        pub netmask: Vec<NetAddressAni>,
+        pub dns: Vec<NetAddressAni>,
+        pub dhcp_server_ip: NetAddressAni,
+        pub lease_duration: i32,
+    }
+
+    struct EthernetIfaceConfigAni {
+        pub iface: String,
+        pub ipv4_info: IpInfoAni,
+        pub ipv6_info: IpInfoAni,
     }
 
     struct EthernetDeviceInfosAni {
@@ -303,6 +417,7 @@ pub(crate) mod ffi {
         fn IsIfaceActive(iface: &String, active_status: &mut i32) -> i32;
         fn GetIfaceConfig(iface: &String, iface_config: &mut InterfaceConfigurationAni) -> i32;
         fn SetIfaceConfig(iface: &String, iface_config: &InterfaceConfigurationAni) -> i32;
+        fn GetEthernetIfaceConfig(iface: &String, iface_config: &mut EthernetIfaceConfigAni) -> i32;
         fn GetDeviceInformation(device_infos: &mut Vec<EthernetDeviceInfosAni>) -> i32;
         fn GetMacAddress(mac_addrs: &mut Vec<MacAddressInfoAni>) -> i32;
         fn RegisterInterfaceStateCallback() -> i32;

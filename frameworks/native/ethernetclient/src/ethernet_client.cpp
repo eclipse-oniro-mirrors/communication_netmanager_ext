@@ -86,6 +86,17 @@ int32_t EthernetClient::GetIfaceConfig(const std::string &iface, sptr<InterfaceC
     return proxy->GetIfaceConfig(iface, ifaceConfig);
 }
 
+int32_t EthernetClient::GetEthernetIfaceConfig(const std::string &iface,
+    sptr<EthernetIfaceConfig> &ifaceConfig)
+{
+    sptr<IEthernetService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_EXT_LOG_E("proxy is nullptr");
+        return IPC_PROXY_ERR;
+    }
+    return proxy->GetEthernetIfaceConfig(iface, ifaceConfig);
+}
+
 int32_t EthernetClient::IsIfaceActive(const std::string &iface, int32_t &activeStatus)
 {
     sptr<IEthernetService> proxy = GetProxy();

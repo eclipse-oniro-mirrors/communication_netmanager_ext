@@ -15,6 +15,7 @@
 
 interface OHOS.NetManagerStandard.InterfaceStateCallback;
 sequenceable OHOS.NetManagerStandard.InterfaceConfiguration;
+sequenceable OHOS.NetManagerStandard.EthernetIfaceConfig;
 sequenceable OHOS.NetManagerStandard.ConfigurationParcelIpc;
 sequenceable OHOS.NetManagerStandard.MacAddressInfo;
 sequenceable OHOS.NetManagerStandard.EthernetDeviceInfo;
@@ -58,4 +59,5 @@ interface OHOS.NetManagerStandard.IEthernetService {
     [macrodef NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE] void EnableEthernetInterface();
     [macrodef NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE] void DisableEthernetInterface();
     [macrodef NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE] void IsEthernetEnabled([out] int enabled);
+    void GetEthernetIfaceConfig([in] String iface, [out] sptr<EthernetIfaceConfig> ifaceConfig);
 }

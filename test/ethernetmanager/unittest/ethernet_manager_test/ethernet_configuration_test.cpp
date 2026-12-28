@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 
 #include "cJSON.h"
+#include "ethernet_ip_utils.h"
 #include "gtest/gtest-message.h"
 #include "gtest/gtest-test-part.h"
 #include "gtest/hwext/gtest-ext.h"
@@ -39,6 +40,27 @@ constexpr const char *STATIC_KEY = "STATIC";
 constexpr const char *DHCP_KEY = "DHCP";
 constexpr const char *LAN_DHCP_KEY = "LAN_DHCP";
 constexpr const char *USER_CONFIG_DIR_TEST = "/data/service/el1/public/netmanager/ethernet";
+
+INetAddr MakeTestAddr(const std::string &address, INetAddr::IpType type)
+{
+    INetAddr addr;
+    addr.address_ = address;
+    addr.type_ = type;
+    addr.family_ = type;
+    return addr;
+}
+
+cJSON *MakeModeIpv6Json()
+{
+    cJSON *json = cJSON_CreateObject();
+    cJSON_AddStringToObject(json, "ip", "192.168.1.10,2001:db8::10");
+    cJSON_AddStringToObject(json, "route", "192.168.1.0,2001:db8::");
+    cJSON_AddStringToObject(json, "gateway", "192.168.1.1,2001:db8::1");
+    cJSON_AddStringToObject(json, "netmask", "255.255.255.0,ffff:ffff:ffff:ffff::");
+    cJSON_AddStringToObject(json, "dns", "8.8.8.8,2001:4860:4860::8888");
+    cJSON_AddStringToObject(json, "routeMask", "255.255.255.0,ffff:ffff:ffff:ffff::");
+    return json;
+}
 } // namespace
 
 class EthernetConfigurationTest : public testing::Test {
@@ -664,5 +686,282 @@ HWTEST_F(EthernetConfigurationTest, ReadEthernetInterfacesMissingIface, TestSize
     EXPECT_EQ(devCfgs.size(), 0);
     cJSON_Delete(json);
 }
+
+HWTEST_F(EthernetConfigurationTest, MixedModeGenerateAndParseTest001, TestSize.Level1)
+{
+    EthernetConfiguration ethernetConfiguration;
+    sptr<InterfaceConfiguration> cfg = sptr<InterfaceConfiguration>::MakeSptr();
+    ASSERT_NE(cfg, nullptr);
+    cfg->mode_ = STATIC;
+    cfg->modeIpv6_ = DHCP;
+    INetAddr ipv4 = MakeTestAddr("192.168.1.10", INetAddr::IPV4);
+    ipv4.prefixlen_ = 24;
+    cfg->ipStatic_.ipAddrList_.push_back(ipv4);
+    cfg->ipStatic_.netMaskList_.push_back(MakeTestAddr("255.255.255.0", INetAddr::IPV4));
+    INetAddr route = MakeTestAddr("0.0.0.0", INetAddr::IPV4);
+    route.prefixlen_ = 0;
+    cfg->ipStatic_.routeList_.push_back(route);
+    cfg->ipStatic_.gatewayList_.push_back(MakeTestAddr("192.168.1.1", INetAddr::IPV4));
+    cfg->ipStatic_.dnsServers_.push_back(MakeTestAddr("8.8.8.8", INetAddr::IPV4));
+    cfg->ipStatic_.ipAddrList_.push_back(MakeTestAddr("2001:4860:4860::8888", INetAddr::IPV6));
+
+    std::string fileContent;
+    ethernetConfiguration.GenCfgContent(IFACE, cfg, fileContent);
+    EXPECT_NE(fileContent.find("BOOTPROTO=STATIC\n"), std::string::npos);
+    EXPECT_NE(fileContent.find("BOOTPROTO_IPV6=DHCP\n"), std::string::npos);
+    EXPECT_NE(fileContent.find("IPADDR=192.168.1.10\n"), std::string::npos);
+    EXPECT_EQ(fileContent.find("2001:4860"), std::string::npos);
+
+    std::string parsedIface;
+    sptr<InterfaceConfiguration> parsed = sptr<InterfaceConfiguration>::MakeSptr();
+    ASSERT_NE(parsed, nullptr);
+    ethernetConfiguration.ParserFileConfig(fileContent, parsedIface, parsed);
+    EXPECT_EQ(parsedIface, IFACE);
+    EXPECT_EQ(parsed->mode_, STATIC);
+    EXPECT_EQ(parsed->modeIpv6_, DHCP);
+    ASSERT_EQ(parsed->ipStatic_.ipAddrList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(parsed->ipStatic_.ipAddrList_.front().address_, "192.168.1.10");
+    EXPECT_EQ(parsed->ipStatic_.ipAddrList_.front().prefixlen_, 24);
+    ASSERT_EQ(parsed->ipStatic_.netMaskList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(parsed->ipStatic_.netMaskList_.front().address_, "255.255.255.0");
+    ASSERT_EQ(parsed->ipStatic_.routeList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(parsed->ipStatic_.routeList_.front().prefixlen_, 0);
+}
+
+HWTEST_F(EthernetConfigurationTest, MixedModeGenerateAndParseTest002, TestSize.Level1)
+{
+    EthernetConfiguration ethernetConfiguration;
+    sptr<InterfaceConfiguration> cfg = sptr<InterfaceConfiguration>::MakeSptr();
+    ASSERT_NE(cfg, nullptr);
+    cfg->mode_ = DHCP;
+    cfg->modeIpv6_ = STATIC;
+    INetAddr ipv6 = MakeTestAddr("2001:4860:4860::8888", INetAddr::IPV6);
+    ipv6.prefixlen_ = 64;
+    cfg->ipStatic_.ipAddrList_.push_back(ipv6);
+    cfg->ipStatic_.netMaskList_.push_back(MakeTestAddr("ffff:ffff:ffff:ffff::", INetAddr::IPV6));
+    INetAddr route = MakeTestAddr("::", INetAddr::IPV6);
+    route.prefixlen_ = 0;
+    cfg->ipStatic_.routeList_.push_back(route);
+    cfg->ipStatic_.gatewayList_.push_back(MakeTestAddr("2001:4860:4860::1", INetAddr::IPV6));
+    cfg->ipStatic_.ipAddrList_.push_back(MakeTestAddr("192.168.1.10", INetAddr::IPV4));
+
+    std::string fileContent;
+    ethernetConfiguration.GenCfgContent(IFACE, cfg, fileContent);
+    EXPECT_NE(fileContent.find("BOOTPROTO=DHCP\n"), std::string::npos);
+    EXPECT_NE(fileContent.find("BOOTPROTO_IPV6=STATIC\n"), std::string::npos);
+    EXPECT_NE(fileContent.find("IPADDR=2001:4860:4860::8888\n"), std::string::npos);
+    EXPECT_EQ(fileContent.find("192.168.1.10"), std::string::npos);
+
+    std::string parsedIface;
+    sptr<InterfaceConfiguration> parsed = sptr<InterfaceConfiguration>::MakeSptr();
+    ASSERT_NE(parsed, nullptr);
+    ethernetConfiguration.ParserFileConfig(fileContent, parsedIface, parsed);
+    EXPECT_EQ(parsed->mode_, DHCP);
+    EXPECT_EQ(parsed->modeIpv6_, STATIC);
+    ASSERT_EQ(parsed->ipStatic_.ipAddrList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(parsed->ipStatic_.ipAddrList_.front().address_, "2001:4860:4860::8888");
+    EXPECT_EQ(parsed->ipStatic_.ipAddrList_.front().prefixlen_, 64);
+    ASSERT_EQ(parsed->ipStatic_.netMaskList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(parsed->ipStatic_.netMaskList_.front().address_, "ffff:ffff:ffff:ffff::");
+}
+
+HWTEST_F(EthernetConfigurationTest, NormalizeStaticConfigurationTest001, TestSize.Level1)
+{
+    StaticConfiguration src;
+    INetAddr ipv4;
+    ipv4.address_ = "192.168.1.10";
+    src.ipAddrList_.push_back(ipv4);
+    INetAddr mask4;
+    mask4.address_ = "255.255.255.0";
+    src.netMaskList_.push_back(mask4);
+    INetAddr ipv6;
+    ipv6.address_ = "2001:4860:4860::8888";
+    src.ipAddrList_.push_back(ipv6);
+    INetAddr mask6;
+    mask6.address_ = "ffff:ffff:ffff:ffff::";
+    src.netMaskList_.push_back(mask6);
+
+    StaticConfiguration out;
+    EthernetIpUtils::ModePair pair{STATIC, DHCP};
+    EXPECT_TRUE(EthernetIpUtils::NormalizeStaticConfiguration(src, pair, out));
+    ASSERT_EQ(out.ipAddrList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(out.ipAddrList_.front().address_, "192.168.1.10");
+    EXPECT_EQ(out.ipAddrList_.front().prefixlen_, 24);
+    ASSERT_EQ(out.netMaskList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(out.netMaskList_.front().address_, "255.255.255.0");
+
+    pair = {DHCP, STATIC};
+    EXPECT_TRUE(EthernetIpUtils::NormalizeStaticConfiguration(src, pair, out));
+    ASSERT_EQ(out.ipAddrList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(out.ipAddrList_.front().address_, "2001:4860:4860::8888");
+    EXPECT_EQ(out.ipAddrList_.front().prefixlen_, 64);
+    ASSERT_EQ(out.netMaskList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(out.netMaskList_.front().address_, "ffff:ffff:ffff:ffff::");
+}
+
+HWTEST_F(EthernetConfigurationTest, NormalizeStaticConfigurationTest002, TestSize.Level1)
+{
+    StaticConfiguration src;
+    INetAddr ipv4;
+    ipv4.address_ = "192.168.1.10";
+    src.ipAddrList_.push_back(ipv4);
+
+    StaticConfiguration out;
+    EXPECT_FALSE(EthernetIpUtils::NormalizeStaticConfiguration(src, {STATIC, DHCP}, out));
+    EXPECT_FALSE(EthernetIpUtils::NormalizeStaticConfiguration(src, {DHCP, STATIC}, out));
+
+    INetAddr mask4;
+    mask4.address_ = "255.255.255.0";
+    src.netMaskList_.push_back(mask4);
+    EXPECT_TRUE(EthernetIpUtils::NormalizeStaticConfiguration(src, {STATIC, STATIC}, out));
+    EXPECT_TRUE(EthernetIpUtils::NormalizeStaticConfiguration(src, {STATIC, DHCP}, out));
+
+    sptr<InterfaceConfiguration> cfg = sptr<InterfaceConfiguration>::MakeSptr();
+    ASSERT_NE(cfg, nullptr);
+    cfg->mode_ = STATIC;
+    cfg->modeIpv6_ = LAN_STATIC;
+    EthernetIpUtils::ModePair pair{STATIC, STATIC};
+    EXPECT_FALSE(EthernetIpUtils::ResolveAndValidateModePair(cfg, pair));
+    cfg->mode_ = LAN_STATIC;
+    cfg->modeIpv6_ = LAN_DHCP;
+    EXPECT_FALSE(EthernetIpUtils::ResolveAndValidateModePair(cfg, pair));
+    cfg->mode_ = STATIC;
+    cfg->modeIpv6_ = static_cast<IPSetMode>(MODE_IPV6_INHERIT);
+    EXPECT_TRUE(EthernetIpUtils::ResolveAndValidateModePair(cfg, pair));
+    EXPECT_EQ(pair.v6, STATIC);
+}
+
+HWTEST_F(EthernetConfigurationTest, ParserIfaceIpAndRouteMultiMaskTest001, TestSize.Level1)
+{
+    EthernetConfiguration ethernetConfiguration;
+    sptr<InterfaceConfiguration> cfg = sptr<InterfaceConfiguration>::MakeSptr();
+    ASSERT_NE(cfg, nullptr);
+    cfg->ipStatic_.ipAddrList_ = {
+        MakeTestAddr("192.168.2.200", INetAddr::IPV4), MakeTestAddr("192.168.2.201", INetAddr::IPV4),
+        MakeTestAddr("2001:db8::10", INetAddr::IPV6), MakeTestAddr("2001:db8:1::20", INetAddr::IPV6)
+    };
+    cfg->ipStatic_.netMaskList_ = {
+        MakeTestAddr("255.255.255.0", INetAddr::IPV4), MakeTestAddr("255.255.255.128", INetAddr::IPV4),
+        MakeTestAddr("ffff:ffff:ffff:ffff::", INetAddr::IPV6),
+        MakeTestAddr("ffff:ffff:ffff:ffff:ffff::", INetAddr::IPV6)
+    };
+    INetAddr v4Route1;
+    v4Route1.address_ = "10.1.1.0";
+    INetAddr v4Route2;
+    v4Route2.address_ = "10.1.2.0";
+    cfg->ipStatic_.routeList_.push_back(v4Route1);
+    cfg->ipStatic_.routeList_.push_back(v4Route2);
+
+    ethernetConfiguration.ParserIfaceIpAndRoute(cfg, "255.255.255.128,255.255.255.0");
+    EXPECT_EQ(cfg->ipStatic_.ipAddrList_[0].netMask_, "255.255.255.0");
+    EXPECT_EQ(cfg->ipStatic_.ipAddrList_[0].prefixlen_, 24);
+    EXPECT_EQ(cfg->ipStatic_.ipAddrList_[1].netMask_, "255.255.255.128");
+    EXPECT_EQ(cfg->ipStatic_.ipAddrList_[1].prefixlen_, 25);
+    EXPECT_EQ(cfg->ipStatic_.ipAddrList_[2].netMask_, "ffff:ffff:ffff:ffff::");
+    EXPECT_EQ(cfg->ipStatic_.ipAddrList_[2].prefixlen_, 64);
+    EXPECT_EQ(cfg->ipStatic_.ipAddrList_[3].netMask_, "ffff:ffff:ffff:ffff:ffff::");
+    EXPECT_EQ(cfg->ipStatic_.ipAddrList_[3].prefixlen_, 80);
+    EXPECT_EQ(cfg->ipStatic_.routeList_[0].prefixlen_, 25);
+    EXPECT_EQ(cfg->ipStatic_.routeList_[1].prefixlen_, 24);
+}
+
+HWTEST_F(EthernetConfigurationTest, ParseBootProtoIpv6FallbackTest001, TestSize.Level1)
+{
+    EthernetConfiguration ethernetConfiguration;
+    std::string parsedIface;
+    sptr<InterfaceConfiguration> parsed = sptr<InterfaceConfiguration>::MakeSptr();
+    ASSERT_NE(parsed, nullptr);
+    std::string fileContent = "DEVICE=eth0\nBOOTPROTO=DHCP\nBOOTPROTO_IPV6=LAN_STATIC\n";
+    ethernetConfiguration.ParserFileConfig(fileContent, parsedIface, parsed);
+    EXPECT_EQ(parsedIface, "eth0");
+    EXPECT_EQ(parsed->mode_, DHCP);
+    EXPECT_EQ(parsed->modeIpv6_, DHCP);
+
+    parsed = sptr<InterfaceConfiguration>::MakeSptr();
+    ASSERT_NE(parsed, nullptr);
+    fileContent = "DEVICE=eth0\nBOOTPROTO=STATIC\nBOOTPROTO_IPV6=UNKNOWN\n";
+    ethernetConfiguration.ParserFileConfig(fileContent, parsedIface, parsed);
+    EXPECT_EQ(parsed->mode_, STATIC);
+    EXPECT_EQ(parsed->modeIpv6_, STATIC);
+
+    parsed = sptr<InterfaceConfiguration>::MakeSptr();
+    ASSERT_NE(parsed, nullptr);
+    fileContent = "DEVICE=eth0\nBOOTPROTO=LAN_DHCP\nBOOTPROTO_IPV6=LAN_DHCP\n";
+    ethernetConfiguration.ParserFileConfig(fileContent, parsedIface, parsed);
+    EXPECT_EQ(parsed->mode_, LAN_DHCP);
+    EXPECT_EQ(parsed->modeIpv6_, LAN_DHCP);
+}
+
+HWTEST_F(EthernetConfigurationTest, ConvertJsonModeIpv6Test001, TestSize.Level1)
+{
+    EthernetConfiguration ethernetConfiguration;
+    cJSON *json = MakeModeIpv6Json();
+    sptr<InterfaceConfiguration> result = ethernetConfiguration.ConvertJsonToConfiguration(json, false);
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(result->mode_, STATIC);
+    EXPECT_EQ(result->modeIpv6_, STATIC);
+    EXPECT_EQ(result->ipStatic_.ipAddrList_.size(), static_cast<size_t>(2));
+    cJSON_Delete(json);
+
+    json = MakeModeIpv6Json();
+    cJSON_AddNumberToObject(json, "modeIpv6", static_cast<int>(DHCP));
+    result = ethernetConfiguration.ConvertJsonToConfiguration(json, false);
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(result->mode_, STATIC);
+    EXPECT_EQ(result->modeIpv6_, DHCP);
+    ASSERT_EQ(result->ipStatic_.ipAddrList_.size(), static_cast<size_t>(1));
+    EXPECT_EQ(result->ipStatic_.ipAddrList_.front().address_, "192.168.1.10");
+    cJSON_Delete(json);
+
+    json = MakeModeIpv6Json();
+    cJSON_AddNumberToObject(json, "modeIpv6", MODE_IPV6_INHERIT);
+    result = ethernetConfiguration.ConvertJsonToConfiguration(json, false);
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(result->modeIpv6_, STATIC);
+    cJSON_Delete(json);
+
+    json = MakeModeIpv6Json();
+    cJSON_AddStringToObject(json, "modeIpv6", "DHCP");
+    EXPECT_EQ(ethernetConfiguration.ConvertJsonToConfiguration(json, false), nullptr);
+    cJSON_Delete(json);
+
+    json = MakeModeIpv6Json();
+    cJSON_AddNumberToObject(json, "modeIpv6", 99);
+    EXPECT_EQ(ethernetConfiguration.ConvertJsonToConfiguration(json, false), nullptr);
+    cJSON_Delete(json);
+
+    json = MakeModeIpv6Json();
+    cJSON_AddNumberToObject(json, "modeIpv6", static_cast<int>(STATIC));
+    EXPECT_EQ(ethernetConfiguration.ConvertJsonToConfiguration(json, true), nullptr);
+    cJSON_Delete(json);
+}
+
+HWTEST_F(EthernetConfigurationTest, ParserIfaceIpAndRouteIpv6MultiRouteTest001, TestSize.Level1)
+{
+    EthernetConfiguration ethernetConfiguration;
+    sptr<InterfaceConfiguration> cfg = sptr<InterfaceConfiguration>::MakeSptr();
+    ASSERT_NE(cfg, nullptr);
+    cfg->ipStatic_.ipAddrList_ = {
+        MakeTestAddr("2001:db8::10", INetAddr::IPV6), MakeTestAddr("2001:db8:1::20", INetAddr::IPV6)
+    };
+    cfg->ipStatic_.netMaskList_ = {
+        MakeTestAddr("ffff:ffff:ffff:ffff::", INetAddr::IPV6),
+        MakeTestAddr("ffff:ffff:ffff:ffff:ffff::", INetAddr::IPV6)
+    };
+    INetAddr v6Route1;
+    v6Route1.address_ = "2001:db8:2::";
+    INetAddr v6Route2;
+    v6Route2.address_ = "2001:db8:3::";
+    cfg->ipStatic_.routeList_.push_back(v6Route1);
+    cfg->ipStatic_.routeList_.push_back(v6Route2);
+
+    ethernetConfiguration.ParserIfaceIpAndRoute(cfg,
+        "ffff:ffff:ffff:ffff::,ffff:ffff:ffff:ffff:ffff::");
+    EXPECT_EQ(cfg->ipStatic_.ipAddrList_[0].prefixlen_, 64);
+    EXPECT_EQ(cfg->ipStatic_.ipAddrList_[1].prefixlen_, 80);
+    EXPECT_EQ(cfg->ipStatic_.routeList_[0].prefixlen_, 64);
+    EXPECT_EQ(cfg->ipStatic_.routeList_[1].prefixlen_, 80);
+}
+
 } // namespace NetManagerStandard
 } // namespace OHOS

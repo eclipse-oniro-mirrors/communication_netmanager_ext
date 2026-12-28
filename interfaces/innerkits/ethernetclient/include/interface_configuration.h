@@ -21,6 +21,8 @@
 
 namespace OHOS {
 namespace NetManagerStandard {
+constexpr int32_t MODE_IPV6_INHERIT = -1;
+
 typedef enum {
     STATIC,
     DHCP,
@@ -31,6 +33,7 @@ struct InterfaceConfiguration : public Parcelable {
     IPSetMode mode_;
     StaticConfiguration ipStatic_;
     HttpProxy httpProxy_;
+    IPSetMode modeIpv6_ = static_cast<IPSetMode>(MODE_IPV6_INHERIT);
 
     virtual bool Marshalling(Parcel &parcel) const override;
     static InterfaceConfiguration* Unmarshalling(Parcel &parcel);

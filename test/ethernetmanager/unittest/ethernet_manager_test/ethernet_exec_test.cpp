@@ -16,7 +16,10 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
+#include "napi_mock.h"
 #include "ethernet_exec.h"
+#include "get_iface_config_context.h"
+#include "napi_utils.h"
 #include "net_manager_constants.h"
 
 using namespace testing;
@@ -148,4 +151,25 @@ HWTEST_F(GetNapiErrorMessageTest, GetNapiErrorMessage_ShouldReturnUnknownError_W
     EXPECT_EQ(GetNapiErrorMessage(napiCode), expectedMessage);
 }
 
+HWTEST_F(GetNapiErrorMessageTest, GetIfaceConfigModeIpv6FallbackTest001, TestSize.Level1)
+{
+    napi_env env = NapiMock::SharedEnv();
+    std::shared_ptr<EventManager> manager = std::make_shared<EventManager>();
+    GetIfaceConfigContext context(env, manager);
+    context.config_ = sptr<InterfaceConfiguration>::MakeSptr();
+    context.config_->mode_ = STATIC;
+    context.config_->modeIpv6_ = static_cast<IPSetMode>(MODE_IPV6_INHERIT);
+    napi_value inheritResult = GetIfaceConfigCallback(&context);
+    EXPECT_EQ(NapiUtils::GetInt32Property(env, inheritResult, "modeIpv6"), static_cast<int32_t>(STATIC));
+
+    context.config_->mode_ = DHCP;
+    context.config_->modeIpv6_ = STATIC;
+    napi_value mixedResult = GetIfaceConfigCallback(&context);
+    EXPECT_EQ(NapiUtils::GetInt32Property(env, mixedResult, "modeIpv6"), static_cast<int32_t>(STATIC));
+
+    context.config_->mode_ = DHCP;
+    context.config_->modeIpv6_ = static_cast<IPSetMode>(LAN_DHCP + 1);
+    napi_value invalidResult = GetIfaceConfigCallback(&context);
+    EXPECT_EQ(NapiUtils::GetInt32Property(env, invalidResult, "modeIpv6"), static_cast<int32_t>(DHCP));
+}
 #endif // NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE

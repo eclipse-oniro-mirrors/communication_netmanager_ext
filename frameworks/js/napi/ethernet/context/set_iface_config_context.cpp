@@ -29,6 +29,7 @@ constexpr const char *OBJECT_HTTP_RPPXY = "httpProxy";
 constexpr const char *HTTP_RPPXY_HOST = "host";
 constexpr const char *HTTP_RPPXY_PORT = "port";
 constexpr const char *HTTP_RPPXY_EXCLUSION_LIST = "exclusionList";
+constexpr const char *MODE_IPV6 = "modeIpv6";
 bool CheckParamsType(napi_env env, napi_value *params, size_t paramsCount)
 {
     if (paramsCount == PARAM_DOUBLE_OPTIONS || paramsCount == PARAM_DOUBLE_OPTIONS_AND_CALLBACK) {
@@ -57,6 +58,12 @@ void SetIfaceConfigContext::ParseParams(napi_value *params, size_t paramsCount)
     iface_ = NapiUtils::GetStringFromValueUtf8(GetEnv(), params[ARG_NUM_0]);
     config_ = sptr<InterfaceConfiguration>::MakeSptr();
     config_->mode_ = static_cast<IPSetMode>(NapiUtils::GetInt32Property(GetEnv(), params[ARG_NUM_1], "mode"));
+    if (NapiUtils::HasNamedProperty(GetEnv(), params[ARG_NUM_1], MODE_IPV6)) {
+        int32_t modeIpv6 = NapiUtils::GetInt32Property(GetEnv(), params[ARG_NUM_1], MODE_IPV6);
+        config_->modeIpv6_ = static_cast<IPSetMode>(modeIpv6);
+    } else {
+        config_->modeIpv6_ = static_cast<IPSetMode>(MODE_IPV6_INHERIT);
+    }
     std::string ipAddresses = NapiUtils::GetStringPropertyUtf8(GetEnv(), params[ARG_NUM_1], "ipAddr");
     StaticConfiguration::ExtractNetAddrBySeparator(ipAddresses, config_->ipStatic_.ipAddrList_);
 

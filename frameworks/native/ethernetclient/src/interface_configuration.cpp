@@ -35,6 +35,10 @@ bool InterfaceConfiguration::Marshalling(Parcel &parcel) const
         NETMGR_EXT_LOG_E("write httpProxy_ to parcel failed");
         return false;
     }
+    if (!parcel.WriteInt32(static_cast<int32_t>(modeIpv6_))) {
+        NETMGR_EXT_LOG_E("write modeIpv6_ to parcel failed");
+        return false;
+    }
     return true;
 }
 
@@ -54,6 +58,16 @@ InterfaceConfiguration* InterfaceConfiguration::Unmarshalling(Parcel &parcel)
     if (!HttpProxy::Unmarshalling(parcel, ptr->httpProxy_)) {
         NETMGR_EXT_LOG_E("Unmarshalling HttpProxy failed.");
         return nullptr;
+    }
+    if (parcel.GetReadableBytes() >= sizeof(int32_t)) {
+        int32_t modeIpv6 = MODE_IPV6_INHERIT;
+        if (!parcel.ReadInt32(modeIpv6)) {
+            return nullptr;
+        }
+        if (modeIpv6 < MODE_IPV6_INHERIT || modeIpv6 > static_cast<int32_t>(LAN_DHCP)) {
+            modeIpv6 = MODE_IPV6_INHERIT;
+        }
+        ptr->modeIpv6_ = static_cast<IPSetMode>(modeIpv6);
     }
     return ptr.release();
 }

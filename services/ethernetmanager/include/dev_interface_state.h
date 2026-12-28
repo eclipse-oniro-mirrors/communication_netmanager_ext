@@ -26,6 +26,7 @@
 
 #include "http_proxy.h"
 #include "mac_address_info.h"
+#include "ethernet_ip_utils.h"
 #include "interface_configuration.h"
 #include "net_all_capabilities.h"
 #include "net_link_info.h"
@@ -44,9 +45,15 @@ public:
     void SetNetCaps(const std::set<NetCap> &netCaps);
     void SetLinkUp(bool up);
     void SetlinkInfo(sptr<NetLinkInfo> &linkInfo);
-    void SetIfcfg(sptr<InterfaceConfiguration> &ifCfg);
-    void SetLancfg(sptr<InterfaceConfiguration> &ifCfg);
+    void ClearLinkInfo();
+    void SetIfcfg(sptr<InterfaceConfiguration> &ifCfg, bool updateLink = true);
+    void SetLancfg(sptr<InterfaceConfiguration> &ifCfg, bool updateLink = true);
     void SetDhcpReqState(bool dhcpReqState);
+    uint8_t GetDhcpRunningMask() const;
+    void SetDhcpRunningMask(uint8_t mask);
+    void SetDhcpRunningBits(uint8_t bits);
+    void ClearDhcpRunningBits(uint8_t bits);
+    uint64_t GetConfigGeneration() const;
     void UpdateNetHttpProxy(const HttpProxy &httpProxy);
     void UpdateLinkInfo(const StaticConfiguration &config);
     std::string GetDevName() const;
@@ -87,7 +94,7 @@ private:
                            INetAddr &targetNetAddr);
     uint8_t GetIpType(const std::string& ipAddr);
     void CreateDefaultRoute(const std::vector<INetAddr> &gatewayList, bool hasIpv4Addr, bool hasIpv6Addr);
-    void GetExistingDefaultRoute(bool &hasIpv4DefaultRoute, bool &hasIpv6DefaultRoute);
+    void CreateDefaultRouteFromConfig(const StaticConfiguration &config, const EthernetIpUtils::ModePair &pair);
     void FillDnsList();
 
 private:
@@ -95,7 +102,8 @@ private:
     uint32_t netSupplier_ = 0;
     std::string devName_;
     std::atomic<bool> linkUp_{false};
-    std::atomic<bool> dhcpReqState_{false};
+    std::atomic<uint8_t> dhcpRunningMask_{0};
+    std::atomic<uint64_t> configGeneration_{0};
     std::shared_mutex linkInfoMutex_;
     sptr<NetLinkInfo> linkInfo_ = nullptr;
     sptr<NetSupplierInfo> netSupplierInfo_ = nullptr;

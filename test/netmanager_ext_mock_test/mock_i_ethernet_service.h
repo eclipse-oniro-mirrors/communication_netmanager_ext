@@ -16,6 +16,7 @@
 #ifndef MOCK_I_ETHERNET_SERVICE_H
 #define MOCK_I_ETHERNET_SERVICE_H
 
+#include "ethernet_iface_config.h"
 #include "iethernet_service.h"
 #include <gmock/gmock.h>
 
@@ -31,6 +32,8 @@ public:
         int32_t, SetIfaceConfig, (const std::string& iface, const sptr<InterfaceConfiguration>& ic), (override));
     MOCK_METHOD(
         int32_t, GetIfaceConfig, (const std::string& iface, sptr<InterfaceConfiguration>& ifaceConfig), (override));
+    MOCK_METHOD(int32_t, GetEthernetIfaceConfig,
+        (const std::string& iface, sptr<EthernetIfaceConfig>& ifaceConfig), (override));
     MOCK_METHOD(int32_t, IsIfaceActive, (const std::string& iface, int32_t& activeStatus), (override));
     MOCK_METHOD(int32_t, GetAllActiveIfaces, (std::vector<std::string> & activeIfaces), (override));
 #ifdef FEATURE_GET_IFACE_SUPPLIER_ID

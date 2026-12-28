@@ -21,6 +21,7 @@ export default namespace ethernet {
   loadLibrary("ethernet_ani");
 
   export type HttpProxy = connection.HttpProxy;
+  export type NetAddress = connection.NetAddress;
 
   export class HttpProxyInner implements HttpProxy {
     host: string = "";
@@ -139,6 +140,31 @@ export default namespace ethernet {
     });
   }
 
+  native function getEthernetIfaceConfigNative(iface: string): EthernetIfaceConfig;
+
+  export function getEthernetIfaceConfig(iface: string, callback: AsyncCallback<EthernetIfaceConfig>): void {
+    let p1 = taskpool.execute((): EthernetIfaceConfig => {
+      return getEthernetIfaceConfigNative(iface);
+    })
+    p1.then((content: Any) => {
+      callback(null, content as EthernetIfaceConfig);
+    }).catch((err: Error) => {
+      callback(err as BusinessError, undefined);
+    });
+  }
+
+  export function getEthernetIfaceConfig(iface: string): Promise<EthernetIfaceConfig> {
+    return new Promise<EthernetIfaceConfig>((resolve, reject) => {
+      taskpool.execute((): EthernetIfaceConfig => {
+        return getEthernetIfaceConfigNative(iface);
+      }).then((content: Any) => {
+        resolve(content as EthernetIfaceConfig);
+      }).catch((err: Error) => {
+        reject(err as BusinessError);
+      });
+    });
+  }
+
   native function setIfaceConfigNative(iface: string, ic: InterfaceConfiguration): void;
 
   export function setIfaceConfig(iface: string, ic: InterfaceConfiguration, callback: AsyncCallback<void>): void {
@@ -228,6 +254,7 @@ export default namespace ethernet {
     netMask: string;
     dnsServers: string;
     httpProxy?: HttpProxy;
+    modeIpv6?: IPSetMode;
   }
 
   export class InterfaceConfigurationInner implements InterfaceConfiguration {
@@ -238,6 +265,45 @@ export default namespace ethernet {
     netMask: string;
     dnsServers: string;
     httpProxy?: HttpProxy;
+    modeIpv6?: IPSetMode;
+  }
+
+  export class NetAddressInner implements NetAddress {
+    address: string = "";
+    family?: int;
+    port?: int;
+  }
+
+  export interface IpInfo {
+    mode: IPSetMode;
+    ipAddresses: Array<NetAddress>;
+    gateway: Array<NetAddress>;
+    netMask: Array<NetAddress>;
+    dnsServers: Array<NetAddress>;
+    dhcpServerIP: NetAddress;
+    leaseDuration: int;
+  }
+
+  export class IpInfoInner implements IpInfo {
+    mode: IPSetMode = IPSetMode.STATIC;
+    ipAddresses: Array<NetAddress> = new Array<NetAddress>();
+    gateway: Array<NetAddress> = [];
+    netMask: Array<NetAddress> = [];
+    dnsServers: Array<NetAddress> = new Array<NetAddress>();
+    dhcpServerIP: NetAddress = new NetAddressInner();
+    leaseDuration: int = 0;
+  }
+
+  export interface EthernetIfaceConfig {
+    iface: string;
+    ipv4Info: IpInfo;
+    ipv6Info: IpInfo;
+  }
+
+  export class EthernetIfaceConfigInner implements EthernetIfaceConfig {
+    iface: string = "";
+    ipv4Info: IpInfo = new IpInfoInner();
+    ipv6Info: IpInfo = new IpInfoInner();
   }
 
   export interface InterfaceStateInfo {

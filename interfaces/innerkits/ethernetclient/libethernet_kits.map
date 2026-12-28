@@ -16,6 +16,10 @@
     extern "C++" {
       VTT?for?OHOS::NetManagerStandard::InterfaceConfiguration;
       vtable?for?OHOS::NetManagerStandard::InterfaceConfiguration;
+      VTT?for?OHOS::NetManagerStandard::EthernetIfaceConfig;
+      vtable?for?OHOS::NetManagerStandard::EthernetIfaceConfig;
+      VTT?for?OHOS::NetManagerStandard::IpInfo;
+      vtable?for?OHOS::NetManagerStandard::IpInfo;
       VTT?for?OHOS::NetManagerStandard::MacAddressInfo;
       vtable?for?OHOS::NetManagerStandard::MacAddressInfo;
       VTT?for?OHOS::NetManagerStandard::INetAddr;
@@ -25,6 +29,7 @@
       "OHOS::NetManagerStandard::StaticConfiguration::ExtractNetAddrBySeparator(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, std::__h::vector<OHOS::NetManagerStandard::INetAddr, std::__h::allocator<OHOS::NetManagerStandard::INetAddr>>&)";
       "OHOS::NetManagerStandard::EthernetClient::GetMacAddress(std::__h::vector<OHOS::NetManagerStandard::MacAddressInfo, std::__h::allocator<OHOS::NetManagerStandard::MacAddressInfo>>&)";
       "OHOS::NetManagerStandard::EthernetClient::GetIfaceConfig(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, OHOS::sptr<OHOS::NetManagerStandard::InterfaceConfiguration>&)";
+      "OHOS::NetManagerStandard::EthernetClient::GetEthernetIfaceConfig(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, OHOS::sptr<OHOS::NetManagerStandard::EthernetIfaceConfig>&)";
       "OHOS::NetManagerStandard::EthernetClient::EthernetClient()";
       "OHOS::NetManagerStandard::EthernetClient::SetIfaceConfig(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, OHOS::sptr<OHOS::NetManagerStandard::InterfaceConfiguration>&)";
       "OHOS::NetManagerStandard::EthernetClient::IsIfaceActive(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, int&)";
@@ -51,6 +56,7 @@
       "OHOS::NetManagerStandard::EthernetServiceProxy::SetInterfaceConfig(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, OHOS::NetManagerStandard::ConfigurationParcelIpc const&)";
       "OHOS::NetManagerStandard::EthernetServiceProxy::GetMacAddress(std::__h::vector<OHOS::NetManagerStandard::MacAddressInfo, std::__h::allocator<OHOS::NetManagerStandard::MacAddressInfo>>&)";
       "OHOS::NetManagerStandard::EthernetServiceProxy::GetIfaceConfig(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, OHOS::sptr<OHOS::NetManagerStandard::InterfaceConfiguration>&)";
+      "OHOS::NetManagerStandard::EthernetServiceProxy::GetEthernetIfaceConfig(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, OHOS::sptr<OHOS::NetManagerStandard::EthernetIfaceConfig>&)";
       "OHOS::NetManagerStandard::HttpProxy::HttpProxy()";
       "OHOS::NetManagerStandard::EthernetClient::GetDeviceInformation(std::__h::vector<OHOS::NetManagerStandard::EthernetDeviceInfo, std::__h::allocator<OHOS::NetManagerStandard::EthernetDeviceInfo>>&)";
       "OHOS::NetManagerStandard::EthernetServiceProxy::GetDeviceInformation(std::__h::vector<OHOS::NetManagerStandard::EthernetDeviceInfo, std::__h::allocator<OHOS::NetManagerStandard::EthernetDeviceInfo>>&)";

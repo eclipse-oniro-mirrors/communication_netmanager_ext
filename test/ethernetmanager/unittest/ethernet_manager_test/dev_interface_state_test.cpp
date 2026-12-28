@@ -21,6 +21,7 @@
 #include "gtest/gtest-test-part.h"
 #include "gtest/hwext/gtest-ext.h"
 #include "gtest/hwext/gtest-tag.h"
+#include "ethernet_ip_utils.h"
 #define private public
 #include "dev_interface_state.h"
 
@@ -516,5 +517,179 @@ HWTEST_F(DevInterfaceStateTest, UpdateLinkInfoStaticDefaultRouteTest001, TestSiz
     }
     EXPECT_TRUE(foundDefaultRoute);
 }
+
+HWTEST_F(DevInterfaceStateTest, UpdateLinkInfoConfigDefaultRouteTest001, TestSize.Level0)
+{
+    DevInterfaceState devInterfaceState;
+    devInterfaceState.SetDevName(DEVICE_NAME);
+    sptr<NetLinkInfo> linkInfo = sptr<NetLinkInfo>::MakeSptr();
+    devInterfaceState.SetlinkInfo(linkInfo);
+    StaticConfiguration config;
+    INetAddr v4Addr;
+    v4Addr.address_ = "10.2.221.224";
+    v4Addr.family_ = AF_INET;
+    v4Addr.prefixlen_ = 24;
+    config.ipAddrList_.push_back(v4Addr);
+    INetAddr v6Addr;
+    v6Addr.address_ = "2001:250:209:2102::10";
+    v6Addr.family_ = AF_INET6;
+    v6Addr.prefixlen_ = 64;
+    config.ipAddrList_.push_back(v6Addr);
+    INetAddr v4Gateway;
+    v4Gateway.address_ = "10.2.221.1";
+    config.gatewayList_.push_back(v4Gateway);
+    INetAddr v6Gateway;
+    v6Gateway.address_ = "2001:250:209:2102::1";
+    config.gatewayList_.push_back(v6Gateway);
+    INetAddr v4Dns;
+    v4Dns.address_ = "8.8.8.8";
+    config.dnsServers_.push_back(v4Dns);
+    INetAddr v6Dns;
+    v6Dns.address_ = "2001:4860:4860::8888";
+    config.dnsServers_.push_back(v6Dns);
+    sptr<InterfaceConfiguration> staticCfg = sptr<InterfaceConfiguration>::MakeSptr();
+    staticCfg->mode_ = STATIC;
+    staticCfg->modeIpv6_ = STATIC;
+    devInterfaceState.SetIfcfg(staticCfg, false);
+
+    devInterfaceState.UpdateLinkInfo(config);
+    ASSERT_NE(devInterfaceState.linkInfo_, nullptr);
+    bool hasV4Default = false;
+    bool hasV6Default = false;
+    for (const auto &route : devInterfaceState.linkInfo_->routeList_) {
+        if (route.destination_.prefixlen_ != 0) {
+            continue;
+        }
+        hasV4Default = hasV4Default || (route.destination_.address_ == "0.0.0.0" &&
+            route.gateway_.address_ == "10.2.221.1" && route.iface_ == DEVICE_NAME &&
+            route.destination_.family_ == INetAddr::IpType::IPV4);
+        hasV6Default = hasV6Default || (route.destination_.address_ == "::" &&
+            route.gateway_.address_ == "2001:250:209:2102::1" && route.iface_ == DEVICE_NAME &&
+            route.destination_.family_ == INetAddr::IpType::IPV6);
+    }
+    EXPECT_TRUE(hasV4Default);
+    EXPECT_TRUE(hasV6Default);
+    bool hasV4Dns = false;
+    bool hasV6Dns = false;
+    for (const auto &dns : devInterfaceState.linkInfo_->dnsList_) {
+        hasV4Dns = hasV4Dns || (dns.address_ == "8.8.8.8" && dns.family_ == INetAddr::IpType::IPV4);
+        hasV6Dns = hasV6Dns || (dns.address_ == "2001:4860:4860::8888" &&
+            dns.family_ == INetAddr::IpType::IPV6);
+    }
+    EXPECT_TRUE(hasV4Dns);
+    EXPECT_TRUE(hasV6Dns);
+
+    sptr<InterfaceConfiguration> dhcpCfg = sptr<InterfaceConfiguration>::MakeSptr();
+    dhcpCfg->mode_ = DHCP;
+    dhcpCfg->modeIpv6_ = DHCP;
+    devInterfaceState.SetIfcfg(dhcpCfg, false);
+    sptr<NetLinkInfo> linkInfoWithoutDefault = sptr<NetLinkInfo>::MakeSptr();
+    devInterfaceState.SetlinkInfo(linkInfoWithoutDefault);
+    devInterfaceState.UpdateLinkInfo(config);
+    bool hasDefault = false;
+    for (const auto &route : linkInfoWithoutDefault->routeList_) {
+        hasDefault = hasDefault || route.destination_.prefixlen_ == 0;
+    }
+    EXPECT_FALSE(hasDefault);
+}
+
+HWTEST_F(DevInterfaceStateTest, UpdateLinkInfoMixedModeDefaultRouteTest001, TestSize.Level0)
+{
+    DevInterfaceState devInterfaceState;
+    devInterfaceState.SetDevName(DEVICE_NAME);
+    StaticConfiguration config;
+    INetAddr v4Addr;
+    v4Addr.address_ = "192.168.10.20";
+    v4Addr.family_ = AF_INET;
+    v4Addr.prefixlen_ = 24;
+    config.ipAddrList_.push_back(v4Addr);
+    INetAddr v6Addr;
+    v6Addr.address_ = "2001:4860:4860::10";
+    v6Addr.family_ = AF_INET6;
+    v6Addr.prefixlen_ = 64;
+    config.ipAddrList_.push_back(v6Addr);
+    INetAddr v4Gateway;
+    v4Gateway.address_ = "192.168.10.1";
+    v4Gateway.family_ = AF_INET;
+    config.gatewayList_.push_back(v4Gateway);
+    INetAddr v6Gateway;
+    v6Gateway.address_ = "2001:4860:4860::1";
+    v6Gateway.family_ = AF_INET6;
+    config.gatewayList_.push_back(v6Gateway);
+
+    sptr<InterfaceConfiguration> mixedCfg = sptr<InterfaceConfiguration>::MakeSptr();
+    mixedCfg->mode_ = DHCP;
+    mixedCfg->modeIpv6_ = STATIC;
+    devInterfaceState.SetIfcfg(mixedCfg, false);
+    devInterfaceState.UpdateLinkInfo(config);
+    ASSERT_NE(devInterfaceState.linkInfo_, nullptr);
+    bool hasV4Default = false;
+    bool hasV6Default = false;
+    for (const auto &route : devInterfaceState.linkInfo_->routeList_) {
+        if (route.destination_.prefixlen_ != 0) {
+            continue;
+        }
+        hasV4Default = hasV4Default || (route.destination_.address_ == "0.0.0.0" &&
+            route.gateway_.address_ == "192.168.10.1");
+        hasV6Default = hasV6Default || (route.destination_.address_ == "::" &&
+            route.gateway_.address_ == "2001:4860:4860::1");
+    }
+    EXPECT_FALSE(hasV4Default);
+    EXPECT_TRUE(hasV6Default);
+
+    sptr<InterfaceConfiguration> mixedCfg2 = sptr<InterfaceConfiguration>::MakeSptr();
+    mixedCfg2->mode_ = STATIC;
+    mixedCfg2->modeIpv6_ = DHCP;
+    devInterfaceState.SetIfcfg(mixedCfg2, false);
+    devInterfaceState.UpdateLinkInfo(config);
+    ASSERT_NE(devInterfaceState.linkInfo_, nullptr);
+    hasV4Default = false;
+    hasV6Default = false;
+    for (const auto &route : devInterfaceState.linkInfo_->routeList_) {
+        if (route.destination_.prefixlen_ != 0) {
+            continue;
+        }
+        hasV4Default = hasV4Default || (route.destination_.address_ == "0.0.0.0" &&
+            route.gateway_.address_ == "192.168.10.1");
+        hasV6Default = hasV6Default || (route.destination_.address_ == "::" &&
+            route.gateway_.address_ == "2001:4860:4860::1");
+    }
+    EXPECT_TRUE(hasV4Default);
+    EXPECT_FALSE(hasV6Default);
+
+    devInterfaceState.ifCfg_ = nullptr;
+    devInterfaceState.UpdateLinkInfo(config);
+    ASSERT_NE(devInterfaceState.linkInfo_, nullptr);
+    bool hasDefaultWithoutIfCfg = false;
+    for (const auto &route : devInterfaceState.linkInfo_->routeList_) {
+        hasDefaultWithoutIfCfg = hasDefaultWithoutIfCfg || route.destination_.prefixlen_ == 0;
+    }
+    EXPECT_FALSE(hasDefaultWithoutIfCfg);
+}
+
+HWTEST_F(DevInterfaceStateTest, DhcpRunningMaskAndGenerationTest001, TestSize.Level1)
+{
+    DevInterfaceState devInterfaceState;
+    devInterfaceState.SetDhcpReqState(true);
+    EXPECT_EQ(devInterfaceState.GetDhcpRunningMask(), EthernetIpUtils::DHCP_FAMILY_ALL);
+    EXPECT_TRUE(devInterfaceState.GetDhcpReqState());
+    devInterfaceState.SetDhcpRunningMask(EthernetIpUtils::DHCP_FAMILY_V4);
+    EXPECT_EQ(devInterfaceState.GetDhcpRunningMask(), EthernetIpUtils::DHCP_FAMILY_V4);
+    EXPECT_TRUE(devInterfaceState.GetDhcpReqState());
+    devInterfaceState.SetDhcpReqState(false);
+    EXPECT_EQ(devInterfaceState.GetDhcpRunningMask(), 0);
+    EXPECT_FALSE(devInterfaceState.GetDhcpReqState());
+
+    uint64_t generation = devInterfaceState.GetConfigGeneration();
+    sptr<InterfaceConfiguration> ifCfg = sptr<InterfaceConfiguration>::MakeSptr();
+    ifCfg->mode_ = STATIC;
+    devInterfaceState.SetIfcfg(ifCfg, false);
+    EXPECT_EQ(devInterfaceState.GetConfigGeneration(), generation + 1);
+    generation = devInterfaceState.GetConfigGeneration();
+    ifCfg->mode_ = LAN_STATIC;
+    devInterfaceState.SetLancfg(ifCfg, false);
+    EXPECT_EQ(devInterfaceState.GetConfigGeneration(), generation + 1);
+}
+
 } // namespace NetManagerStandard
 } // namespace OHOS

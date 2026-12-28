@@ -48,6 +48,8 @@ public:
     }
     ~EthernetDhcpController() = default;
     void RegisterDhcpCallback(sptr<EthernetDhcpCallback> callback);
+    bool StartClient(const std::string &iface, bool enableV4, bool enableV6);
+    bool StopClient(const std::string &iface, bool stopV4, bool stopV6);
     void StartClient(const std::string &iface, bool bIpv6);
     void StopClient(const std::string &iface, bool bIpv6);
 private:

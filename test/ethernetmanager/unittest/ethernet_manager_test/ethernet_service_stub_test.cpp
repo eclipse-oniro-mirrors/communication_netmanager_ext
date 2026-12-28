@@ -26,6 +26,7 @@
 #include "net_manager_constants.h"
 #include "common_mock_netmanager_permission.h"
 #include "configuration_parcel_ipc.h"
+#include "ethernet_iface_config.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -47,6 +48,11 @@ public:
     }
 
     int32_t GetIfaceConfig(const std::string &iface, sptr<InterfaceConfiguration> &ic) override
+    {
+        return 0;
+    }
+
+    int32_t GetEthernetIfaceConfig(const std::string &iface, sptr<EthernetIfaceConfig> &ic) override
     {
         return 0;
     }

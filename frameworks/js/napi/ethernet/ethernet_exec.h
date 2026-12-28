@@ -25,6 +25,7 @@
 #include "get_all_active_ifaces_context.h"
 #include "get_device_infomation.h"
 #include "get_iface_config_context.h"
+#include "get_ethernet_iface_config_context.h"
 #include "get_mac_address_context.h"
 #include "is_iface_active_context.h"
 #include "set_iface_config_context.h"
@@ -37,6 +38,9 @@ napi_value GetMacAddressCallback(GetMacAddressContext *context);
 
 bool ExecGetIfaceConfig(GetIfaceConfigContext *context);
 napi_value GetIfaceConfigCallback(GetIfaceConfigContext *context);
+
+bool ExecGetEthernetIfaceConfig(GetEthernetIfaceConfigContext *context);
+napi_value GetEthernetIfaceConfigCallback(GetEthernetIfaceConfigContext *context);
 
 bool ExecSetIfaceConfig(SetIfaceConfigContext *context);
 napi_value SetIfaceConfigCallback(SetIfaceConfigContext *context);

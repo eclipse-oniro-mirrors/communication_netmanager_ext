@@ -37,6 +37,7 @@ ohos_unittest("ethernet_manager_test") {
     # deterministic and independent of the device AccessToken environment
     "$EXT_SECURITY_PATH/security/common_mock_netmanager_permission.cpp",
     "$NETMANAGER_EXT_ROOT/frameworks/js/napi/ethernet/ethernet_exec.cpp",
+    "$NETMANAGER_EXT_ROOT/frameworks/js/napi/ethernet/context/get_iface_config_context.cpp",
     "$EXT_SECURITY_PATH/datashare/net_datashare_utils_iface_mock.cpp",
     "dev_interface_state_test.cpp",
     "ethernet_client_test.cpp",
@@ -50,6 +51,7 @@ ohos_unittest("ethernet_manager_test") {
     "ethernet_service_test.cpp",
     "mac_address_info_test.cpp",
     "ethernet_device_info_test.cpp",
+    "napi_mock.cpp",
     "net_eap_callback_stub_test.cpp",
     "net_eap_handler_test.cpp",
     "eth_eap_profile_test.cpp",

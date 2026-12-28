@@ -15,6 +15,7 @@
 
 #include "dev_interface_state.h"
 
+#include "ethernet_ip_utils.h"
 #include "inet_addr.h"
 #include "net_manager_center.h"
 #include "net_manager_constants.h"
@@ -70,16 +71,30 @@ void DevInterfaceState::SetlinkInfo(sptr<NetLinkInfo> &linkInfo)
     linkInfo_ = linkInfo;
 }
 
-void DevInterfaceState::SetIfcfg(sptr<InterfaceConfiguration> &ifCfg)
+void DevInterfaceState::ClearLinkInfo()
+{
+    std::unique_lock<std::shared_mutex> lock(linkInfoMutex_);
+    linkInfo_ = nullptr;
+}
+
+void DevInterfaceState::SetIfcfg(sptr<InterfaceConfiguration> &ifCfg, bool updateLink)
 {
     // LCOV_EXCL_START
     if (ifCfg == NULL) {
         return;
     }
     // LCOV_EXCL_STOP
-    std::unique_lock<std::shared_mutex> lock(ifCfgMutex_);
-    ifCfg_ = ifCfg;
-    if (ifCfg_->mode_ == STATIC) {
+    bool needUpdateLink = false;
+    {
+        std::unique_lock<std::shared_mutex> lock(ifCfgMutex_);
+        ifCfg_ = ifCfg;
+        configGeneration_.fetch_add(1);
+        if (!updateLink) {
+            return;
+        }
+        needUpdateLink = EthernetIpUtils::HasStaticFamily(EthernetIpUtils::ResolveModePair(ifCfg_));
+    }
+    if (needUpdateLink) {
         UpdateLinkInfo();
         if (connLinkState_ == LINK_AVAILABLE) {
             RemoteUpdateNetLinkInfo();
@@ -87,23 +102,53 @@ void DevInterfaceState::SetIfcfg(sptr<InterfaceConfiguration> &ifCfg)
     }
 }
 
-void DevInterfaceState::SetLancfg(sptr<InterfaceConfiguration> &ifCfg)
+void DevInterfaceState::SetLancfg(sptr<InterfaceConfiguration> &ifCfg, bool updateLink)
 {
     // LCOV_EXCL_START
     if (ifCfg == NULL) {
         return;
     }
     // LCOV_EXCL_STOP
-    std::unique_lock<std::shared_mutex> lock(ifCfgMutex_);
-    ifCfg_ = ifCfg;
-    if (ifCfg_->mode_ == LAN_STATIC) {
+    bool needUpdateLink = false;
+    {
+        std::unique_lock<std::shared_mutex> lock(ifCfgMutex_);
+        ifCfg_ = ifCfg;
+        configGeneration_.fetch_add(1);
+        needUpdateLink = updateLink && ifCfg_->mode_ == LAN_STATIC;
+    }
+    if (needUpdateLink) {
         UpdateLanLinkInfo();
     }
 }
 
 void DevInterfaceState::SetDhcpReqState(bool dhcpReqState)
 {
-    dhcpReqState_.store(dhcpReqState);
+    SetDhcpRunningMask(dhcpReqState ? EthernetIpUtils::DHCP_FAMILY_ALL : 0);
+}
+
+uint8_t DevInterfaceState::GetDhcpRunningMask() const
+{
+    return dhcpRunningMask_.load();
+}
+
+void DevInterfaceState::SetDhcpRunningMask(uint8_t mask)
+{
+    dhcpRunningMask_.store(mask);
+}
+
+void DevInterfaceState::SetDhcpRunningBits(uint8_t bits)
+{
+    dhcpRunningMask_.fetch_or(bits);
+}
+
+void DevInterfaceState::ClearDhcpRunningBits(uint8_t bits)
+{
+    dhcpRunningMask_.fetch_and(static_cast<uint8_t>(~bits));
+}
+
+uint64_t DevInterfaceState::GetConfigGeneration() const
+{
+    return configGeneration_.load();
 }
 
 std::string DevInterfaceState::GetDevName() const
@@ -165,7 +210,7 @@ IPSetMode DevInterfaceState::GetIPSetMode() const
 
 bool DevInterfaceState::GetDhcpReqState() const
 {
-    return dhcpReqState_.load();
+    return dhcpRunningMask_.load() != 0;
 }
 
 void DevInterfaceState::RemoteRegisterNetSupplier()
@@ -260,7 +305,12 @@ void DevInterfaceState::UpdateNetHttpProxy(const HttpProxy &httpProxy)
 
 void DevInterfaceState::UpdateLinkInfo()
 {
-    if (ifCfg_ == nullptr || ifCfg_->mode_ != STATIC) {
+    std::shared_lock<std::shared_mutex> cfglock(ifCfgMutex_);
+    if (ifCfg_ == nullptr) {
+        return;
+    }
+    EthernetIpUtils::ModePair pair = EthernetIpUtils::ResolveModePair(ifCfg_);
+    if (!EthernetIpUtils::HasStaticFamily(pair)) {
         return;
     }
     std::unique_lock<std::shared_mutex> lock(linkInfoMutex_);
@@ -275,14 +325,8 @@ void DevInterfaceState::UpdateLinkInfo()
     std::list<Route>().swap(linkInfo_->routeList_);
     std::list<INetAddr>().swap(linkInfo_->dnsList_);
     linkInfo_->ifaceName_ = devName_;
-    bool hasIpv4Addr = false;
-    bool hasIpv6Addr = false;
     for (const auto &ipAddr : ifCfg_->ipStatic_.ipAddrList_) {
         linkInfo_->netAddrList_.push_back(ipAddr);
-        auto family = CommonUtils::GetAddrFamily(ipAddr.address_);
-        bool isValidAddr = CommonUtils::IsValidAddress(ipAddr.address_);
-        hasIpv4Addr = (family == AF_INET && isValidAddr) ? true : hasIpv4Addr;
-        hasIpv6Addr = (family == AF_INET6 && isValidAddr) ? true : hasIpv6Addr;
     }
 
     for (const auto &netAddr : ifCfg_->ipStatic_.routeList_) {
@@ -294,11 +338,7 @@ void DevInterfaceState::UpdateLinkInfo()
         GetTargetNetAddrWithSameFamily(netAddr.address_, ifCfg_->ipStatic_.gatewayList_, route.gateway_);
         linkInfo_->routeList_.push_back(route);
     }
-    bool hasIpv4DefaultRoute = false;
-    bool hasIpv6DefaultRoute = false;
-    GetExistingDefaultRoute(hasIpv4DefaultRoute, hasIpv6DefaultRoute);
-    CreateDefaultRoute(ifCfg_->ipStatic_.gatewayList_, hasIpv4Addr && !hasIpv4DefaultRoute,
-                       hasIpv6Addr && !hasIpv6DefaultRoute);
+    CreateDefaultRouteFromConfig(ifCfg_->ipStatic_, pair);
 
     CreateLocalRoute(devName_, ifCfg_->ipStatic_.ipAddrList_, ifCfg_->ipStatic_.netMaskList_);
 
@@ -319,6 +359,7 @@ void DevInterfaceState::FillDnsList()
 
 void DevInterfaceState::UpdateLanLinkInfo()
 {
+    std::shared_lock<std::shared_mutex> cfglock(ifCfgMutex_);
     if (ifCfg_ == nullptr || ifCfg_->mode_ != LAN_STATIC) {
         return;
     }
@@ -380,8 +421,13 @@ void DevInterfaceState::UpdateLinkInfo(const StaticConfiguration &config)
 {
     std::shared_lock<std::shared_mutex> cfglock(ifCfgMutex_);
     HttpProxy httpProxy;
-    if (ifCfg_) {
+    bool hasIfCfg = (ifCfg_ != nullptr);
+    EthernetIpUtils::ModePair pair{DHCP, DHCP};
+    if (hasIfCfg) {
         httpProxy = ifCfg_->httpProxy_;
+        pair = EthernetIpUtils::ResolveModePair(ifCfg_);
+    } else {
+        NETMGR_EXT_LOG_W("ifCfg_ is nullptr, skip creating default route");
     }
     cfglock.unlock();
     std::unique_lock<std::shared_mutex> lock(linkInfoMutex_);
@@ -406,8 +452,12 @@ void DevInterfaceState::UpdateLinkInfo(const StaticConfiguration &config)
         routeStc.iface_ = devName_;
         routeStc.destination_ = routeAddr;
         routeStc.destination_.type_ = GetIpType(routeAddr.address_);
+        routeStc.destination_.family_ = routeStc.destination_.type_;
         GetTargetNetAddrWithSameFamily(routeAddr.address_, config.gatewayList_, routeStc.gateway_);
         linkInfo_->routeList_.push_back(routeStc);
+    }
+    if (hasIfCfg) {
+        CreateDefaultRouteFromConfig(config, pair);
     }
     CreateLocalRoute(devName_, config.ipAddrList_, config.netMaskList_);
 
@@ -415,6 +465,7 @@ void DevInterfaceState::UpdateLinkInfo(const StaticConfiguration &config)
         if (dnsServer.address_.empty()) {
             continue;
         }
+        dnsServer.family_ = GetIpType(dnsServer.address_);
         linkInfo_->dnsList_.push_back(dnsServer);
     }
     linkInfo_->httpProxy_ = httpProxy;
@@ -500,7 +551,7 @@ void DevInterfaceState::GetDumpInfo(std::string &info)
         "DevName: " + devName_,
         "ConnLinkState: " + std::to_string(connLinkState_),
         "LinkUp: " + std::to_string(linkUp_.load()),
-        "DHCPReqState: " + std::to_string(dhcpReqState_.load()),
+        "DHCPReqState: " + std::to_string(GetDhcpReqState()),
     };
     std::string data = "DevInterfaceState: \n";
     std::for_each(dumpInfo.begin(), dumpInfo.end(),
@@ -559,25 +610,6 @@ uint8_t DevInterfaceState::GetIpType(const std::string& ipAddr)
     }
 }
 
-void DevInterfaceState::GetExistingDefaultRoute(bool &hasIpv4DefaultRoute, bool &hasIpv6DefaultRoute)
-{
-    hasIpv4DefaultRoute = false;
-    hasIpv6DefaultRoute = false;
-    for (const auto &netAddr : ifCfg_->ipStatic_.routeList_) {
-        if (netAddr.prefixlen_ != 0) {
-            continue;
-        }
-        INetAddr gateway;
-        GetTargetNetAddrWithSameFamily(netAddr.address_, ifCfg_->ipStatic_.gatewayList_, gateway);
-        if (!IsUsableGateway(gateway)) {
-            continue;
-        }
-        uint8_t ipType = GetIpType(netAddr.address_);
-        hasIpv4DefaultRoute = (ipType == INetAddr::IpType::IPV4) ? true : hasIpv4DefaultRoute;
-        hasIpv6DefaultRoute = (ipType == INetAddr::IpType::IPV6) ? true : hasIpv6DefaultRoute;
-    }
-}
-
 void DevInterfaceState::CreateDefaultRoute(
     const std::vector<INetAddr> &gatewayList, bool hasIpv4Addr, bool hasIpv6Addr)
 {
@@ -598,6 +630,7 @@ void DevInterfaceState::CreateDefaultRoute(
         } else {
             continue;
         }
+        route.iface_ = devName_;
         route.destination_.type_ = ipType;
         route.destination_.prefixlen_ = 0;
         route.destination_.family_ = route.destination_.type_;
@@ -607,6 +640,40 @@ void DevInterfaceState::CreateDefaultRoute(
         linkInfo_->routeList_.push_back(route);
     }
 }
+
+void DevInterfaceState::CreateDefaultRouteFromConfig(const StaticConfiguration &config,
+    const EthernetIpUtils::ModePair &pair)
+{
+    bool hasIpv4Addr = false;
+    bool hasIpv6Addr = false;
+    for (const auto &ipAddr : config.ipAddrList_) {
+        auto family = CommonUtils::GetAddrFamily(ipAddr.address_);
+        bool isValidAddr = CommonUtils::IsValidAddress(ipAddr.address_);
+        hasIpv4Addr = (family == AF_INET && isValidAddr) ? true : hasIpv4Addr;
+        hasIpv6Addr = (family == AF_INET6 && isValidAddr) ? true : hasIpv6Addr;
+    }
+    bool hasIpv4DefaultRoute = false;
+    bool hasIpv6DefaultRoute = false;
+    for (const auto &netAddr : config.routeList_) {
+        if (netAddr.prefixlen_ != 0) {
+            continue;
+        }
+        INetAddr gateway;
+        GetTargetNetAddrWithSameFamily(netAddr.address_, config.gatewayList_, gateway);
+        if (!IsUsableGateway(gateway)) {
+            continue;
+        }
+        uint8_t ipType = GetIpType(netAddr.address_);
+        hasIpv4DefaultRoute = (ipType == INetAddr::IpType::IPV4) ? true : hasIpv4DefaultRoute;
+        hasIpv6DefaultRoute = (ipType == INetAddr::IpType::IPV6) ? true : hasIpv6DefaultRoute;
+    }
+    bool needIpv4DefaultRoute = EthernetIpUtils::IsFamilyStatic(pair.v4) &&
+        hasIpv4Addr && !hasIpv4DefaultRoute;
+    bool needIpv6DefaultRoute = EthernetIpUtils::IsFamilyStatic(pair.v6) &&
+        hasIpv6Addr && !hasIpv6DefaultRoute;
+    CreateDefaultRoute(config.gatewayList_, needIpv4DefaultRoute, needIpv6DefaultRoute);
+}
+
 #if defined(NET_EXTENSIBLE_AUTHENTICATION) || defined(NETMANAGER_EXT_ETHERNET_ENABLE_DISABLE)
 bool DevInterfaceState::GetIpConnectFlag()
 {

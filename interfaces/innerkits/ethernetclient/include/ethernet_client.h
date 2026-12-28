@@ -21,6 +21,7 @@
 
 #include "eth_eap_profile.h"
 #include "eth_eap_config.h"
+#include "ethernet_iface_config.h"
 #include "iethernet_service.h"
 #include "interface_state_callback.h"
 #include "net_eap_callback_stub.h"
@@ -65,6 +66,16 @@ public:
      * @systemapi Hide this for inner system use.
      */
     int32_t GetIfaceConfig(const std::string &iface, sptr<InterfaceConfiguration> &ifaceConfig);
+
+    /**
+     *  Gets the IPv4/IPv6 configuration of the specified network interface
+     *
+     * @param iface interface name
+     * @param ifaceConfig per-family configuration
+     * @return Return NETMANAGER_EXT_SUCCESS if process normal, others is error
+     * @permission ohos.permission.GET_NETWORK_INFO
+     */
+    int32_t GetEthernetIfaceConfig(const std::string &iface, sptr<EthernetIfaceConfig> &ifaceConfig);
 
    /**
      *  check the network interface is active or not
