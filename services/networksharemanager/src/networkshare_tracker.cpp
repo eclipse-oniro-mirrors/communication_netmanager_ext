@@ -957,14 +957,10 @@ int32_t NetworkShareTracker::SetBluetoothNetworkSharing(bool enable)
                 bluetoothShareCount_.fetch_add(1, std::memory_order_relaxed);
             }
         } else {
-            bool hasSubSM = false;
-            {
-                std::unique_lock<ffrt::shared_mutex> lock(mutex_);
-                hasSubSM = (subStateMachineMap_.count(BLUETOOTH_DEFAULT_IFACE_NAME) > 0);
-            }
             OnChangeSharingState(SharingIfaceType::SHARING_BLUETOOTH, false);
-            StopSubStateMachine(BLUETOOTH_DEFAULT_IFACE_NAME, SharingIfaceType::SHARING_BLUETOOTH);
-            if (!hasSubSM) {
+            bool stopped = StopSubStateMachine(BLUETOOTH_DEFAULT_IFACE_NAME,
+                                               SharingIfaceType::SHARING_BLUETOOTH);
+            if (!stopped) {
                 SendIfaceSharingStateChange(SharingIfaceType::SHARING_BLUETOOTH, BLUETOOTH_DEFAULT_IFACE_NAME,
                                             SharingIfaceState::SHARING_NIC_CAN_SERVER);
             }
@@ -1062,20 +1058,27 @@ bool NetworkShareTracker::FindSubStateMachine(const std::string &iface, const Sh
 
 void NetworkShareTracker::EnableWifiSubStateMachine()
 {
-    std::lock_guard<ffrt::mutex> lock(apStopTimerMutex_);
-    if (mApIfaceName_.empty()) {
-        NETMGR_EXT_LOG_E("mApIfaceName_ is empty, cannot enable wifi sub state machine.");
-        return;
+    bool needNotifyError = false;
+    {
+        std::lock_guard<ffrt::mutex> lock(apStopTimerMutex_);
+        if (mApIfaceName_.empty()) {
+            NETMGR_EXT_LOG_E("mApIfaceName_ is empty, cannot enable wifi sub state machine.");
+            needNotifyError = true;
+        } else {
+            int32_t ret = CreateSubStateMachine(mApIfaceName_, SharingIfaceType::SHARING_WIFI, false);
+            if (ret != NETMANAGER_EXT_SUCCESS) {
+                NETMGR_EXT_LOG_E("create wifi sub SM failed, error[%{public}d].", ret);
+                return;
+            }
+            ret = Sharing(mApIfaceName_, SUB_SM_STATE_SHARED);
+            if (ret != NETMANAGER_EXT_SUCCESS) {
+                NETMGR_EXT_LOG_E("start wifi sharing failed, error[%{public}d].", ret);
+            }
+        }
     }
-    int32_t ret = CreateSubStateMachine(mApIfaceName_, SharingIfaceType::SHARING_WIFI, false);
-    if (ret != NETMANAGER_EXT_SUCCESS) {
-        NETMGR_EXT_LOG_E("create wifi sub SM failed, error[%{public}d].", ret);
-        return;
-    }
-
-    ret = Sharing(mApIfaceName_, SUB_SM_STATE_SHARED);
-    if (ret != NETMANAGER_EXT_SUCCESS) {
-        NETMGR_EXT_LOG_E("start wifi sharing failed, error[%{public}d].", ret);
+    if (needNotifyError) {
+        SendIfaceSharingStateChange(SharingIfaceType::SHARING_WIFI, WIFI_AP_DEFAULT_IFACE_NAME,
+                                    SharingIfaceState::SHARING_NIC_ERROR);
     }
 }
 
@@ -1227,14 +1230,14 @@ int32_t NetworkShareTracker::CreateSubStateMachine(const std::string &iface, con
     return NETMANAGER_EXT_SUCCESS;
 }
 
-__attribute__((no_sanitize("cfi"))) void NetworkShareTracker::StopSubStateMachine(
+__attribute__((no_sanitize("cfi"))) bool NetworkShareTracker::StopSubStateMachine(
     const std::string &iface, const SharingIfaceType &interfaceType)
 {
     std::shared_ptr<NetworkShareSubStateMachine> subSM = nullptr;
     std::string findKey;
     if (!FindSubStateMachine(iface, interfaceType, subSM, findKey) || subSM == nullptr) {
         NETMGR_EXT_LOG_W("not find the subSM.");
-        return;
+        return false;
     }
     NETMGR_EXT_LOG_I("NOTIFY TO SUB SM [%{public}s] CMD_NETSHARE_UNREQUESTED.", subSM->GetInterfaceName().c_str());
     subSM->SubSmEventHandle(CMD_NETSHARE_UNREQUESTED, 0);
@@ -1247,6 +1250,7 @@ __attribute__((no_sanitize("cfi"))) void NetworkShareTracker::StopSubStateMachin
                              std::to_string(subStateMachineMap_.size()).c_str());
         }
     }
+    return true;
 }
 
 bool NetworkShareTracker::InterfaceNameToType(const std::string &iface, SharingIfaceType &type)
@@ -1742,11 +1746,21 @@ void NetworkShareTracker::HandleHotSpotClosed()
         NetworkShareTracker::GetInstance().HandleIdleApStopTimer();
     }
     NetworkShareTracker::GetInstance().OnChangeSharingState(SharingIfaceType::SHARING_WIFI, false);
+    std::string apIfaceName;
+    bool stopped = false;
     {
         std::lock_guard<ffrt::mutex> lock(apStopTimerMutex_);
-        NetworkShareTracker::GetInstance().StopSubStateMachine(mApIfaceName_,
+        apIfaceName = mApIfaceName_;
+        stopped = NetworkShareTracker::GetInstance().StopSubStateMachine(apIfaceName,
             SharingIfaceType::SHARING_WIFI);
         mApIfaceName_ = "";
+    }
+    if (!stopped) {
+        std::string notifyIface = apIfaceName.empty() ? WIFI_AP_DEFAULT_IFACE_NAME : apIfaceName;
+        NETMGR_EXT_LOG_W("hotspot closed without subSM, notify CAN_SERVER iface[%{public}s].",
+                         notifyIface.c_str());
+        NetworkShareTracker::GetInstance().SendIfaceSharingStateChange(SharingIfaceType::SHARING_WIFI, notifyIface,
+            SharingIfaceState::SHARING_NIC_CAN_SERVER);
     }
     DelayedSingleton<NetworkShareUpstreamMonitor>::GetInstance()->SetHotSpotStatus(false);
 }

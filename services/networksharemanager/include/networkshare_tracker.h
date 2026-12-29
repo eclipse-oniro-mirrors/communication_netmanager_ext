@@ -255,7 +255,7 @@ private:
                                      const SharingIfaceState &state);
     void SendSharingUpstreamChange(const sptr<NetHandle> &netHandle);
     int32_t CreateSubStateMachine(const std::string &iface, const SharingIfaceType &interfaceType, bool isNcm);
-    void StopSubStateMachine(const std::string &iface, const SharingIfaceType &interfaceType);
+    bool StopSubStateMachine(const std::string &iface, const SharingIfaceType &interfaceType);
     bool IsInterfaceMatchType(const std::string &iface, const SharingIfaceType &type);
     bool InterfaceNameToType(const std::string &iface, SharingIfaceType &type);
     bool IsHandleNetlinkEvent(const SharingIfaceType &type, bool up);

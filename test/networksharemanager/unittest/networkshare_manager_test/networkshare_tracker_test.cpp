@@ -88,6 +88,21 @@ public:
     std::string lastIface_;
     SharingIfaceState lastIfaceState_ = SharingIfaceState::SHARING_NIC_CAN_SERVER;
 };
+
+std::shared_ptr<NetworkShareTracker::NetSharingSubSmState> AddActiveSubStateMachine(
+    NetworkShareTracker &tracker, const std::string &iface, SharingIfaceType type)
+{
+    tracker.configuration_ = std::make_shared<NetworkShareConfiguration>();
+    tracker.CreateSubStateMachine(iface, type, false);
+    auto iter = tracker.subStateMachineMap_.find(iface);
+    if (iter == tracker.subStateMachineMap_.end() || iter->second == nullptr ||
+        iter->second->subStateMachine_ == nullptr) {
+        return nullptr;
+    }
+    iter->second->lastState_ = SUB_SM_STATE_SHARED;
+    iter->second->subStateMachine_->curState_ = SUBSTATE_SHARED;
+    return iter->second;
+}
 } // namespace
 
 class NetworkShareTrackerTest : public testing::Test {
@@ -2140,6 +2155,193 @@ HWTEST_F(NetworkShareTrackerTest, OnConnectionStateChanged_ConnectedSwitchOff, T
     auto iter = NetworkShareTracker::GetInstance().subStateMachineMap_.find(BLUETOOTH_DEFAULT_IFACE_NAME);
     EXPECT_EQ(iter, NetworkShareTracker::GetInstance().subStateMachineMap_.end());
 #endif
+}
+
+/**
+ * @tc.name: EnableWifiSubStateMachineEmptyIfaceNotifyError
+ * @tc.desc: Empty ap iface name must notify SHARING_NIC_ERROR synchronously with the default AP iface.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetworkShareTrackerTest, EnableWifiSubStateMachineEmptyIfaceNotifyError, TestSize.Level1)
+{
+    NetworkShareTracker networksharetracker;
+    networksharetracker.mApIfaceName_ = "";
+    sptr<SharingEventRecordCallback> callback = new (std::nothrow) SharingEventRecordCallback();
+    ASSERT_NE(callback, nullptr);
+    networksharetracker.sharingEventCallback_.push_back(callback);
+    networksharetracker.EnableWifiSubStateMachine();
+    EXPECT_EQ(callback->ifaceChangedCount_, 1);
+    EXPECT_EQ(callback->lastType_, SharingIfaceType::SHARING_WIFI);
+    EXPECT_EQ(callback->lastIface_, WIFI_AP_DEFAULT_IFACE_NAME);
+    EXPECT_EQ(callback->lastIfaceState_, SharingIfaceState::SHARING_NIC_ERROR);
+    EXPECT_TRUE(networksharetracker.subStateMachineMap_.empty());
+}
+
+/**
+ * @tc.name: StopSubStateMachineMissingReturnsFalseNoNotify
+ * @tc.desc: StopSubStateMachine must return false and stay silent when the subSM is already gone.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetworkShareTrackerTest, StopSubStateMachineMissingReturnsFalseNoNotify, TestSize.Level1)
+{
+    NetworkShareTracker networksharetracker;
+    sptr<SharingEventRecordCallback> callback = new (std::nothrow) SharingEventRecordCallback();
+    ASSERT_NE(callback, nullptr);
+    networksharetracker.sharingEventCallback_.push_back(callback);
+    bool stopped = networksharetracker.StopSubStateMachine(TEST_IFACE_NAME, SharingIfaceType::SHARING_WIFI);
+    EXPECT_FALSE(stopped);
+    EXPECT_EQ(callback->ifaceChangedCount_, 0);
+    EXPECT_TRUE(networksharetracker.subStateMachineMap_.empty());
+}
+
+/**
+ * @tc.name: StopSubStateMachineFoundReturnsTrue
+ * @tc.desc: StopSubStateMachine must stop the subSM and return true when it exists.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetworkShareTrackerTest, StopSubStateMachineFoundReturnsTrue, TestSize.Level1)
+{
+    auto &tracker = NetworkShareTracker::GetInstance();
+    tracker.subStateMachineMap_.clear();
+    tracker.sharingEventCallback_.clear();
+    auto state = AddActiveSubStateMachine(tracker, WIFI_AP_DEFAULT_IFACE_NAME, SharingIfaceType::SHARING_WIFI);
+    ASSERT_NE(state, nullptr);
+    sptr<SharingEventRecordCallback> callback = new (std::nothrow) SharingEventRecordCallback();
+    ASSERT_NE(callback, nullptr);
+    tracker.sharingEventCallback_.push_back(callback);
+    bool stopped = tracker.StopSubStateMachine(WIFI_AP_DEFAULT_IFACE_NAME, SharingIfaceType::SHARING_WIFI);
+    EXPECT_TRUE(stopped);
+    EXPECT_TRUE(tracker.subStateMachineMap_.empty());
+    EXPECT_EQ(callback->ifaceChangedCount_, 1);
+    EXPECT_EQ(callback->lastType_, SharingIfaceType::SHARING_WIFI);
+    EXPECT_EQ(callback->lastIface_, WIFI_AP_DEFAULT_IFACE_NAME);
+    EXPECT_EQ(callback->lastIfaceState_, SharingIfaceState::SHARING_NIC_CAN_SERVER);
+    tracker.sharingEventCallback_.clear();
+}
+
+/**
+ * @tc.name: HandleHotSpotClosedAfterSubSmStoppedReportsCanServer
+ * @tc.desc: When the subSM was stopped first, AP_CLOSED must compensate with CAN_SERVER.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetworkShareTrackerTest, HandleHotSpotClosedAfterSubSmStoppedReportsCanServer, TestSize.Level1)
+{
+    auto &tracker = NetworkShareTracker::GetInstance();
+    tracker.subStateMachineMap_.clear();
+    tracker.sharingEventCallback_.clear();
+    tracker.idleApStopTimerId_ = 0;
+    tracker.curWifiState_ = Wifi::ApState::AP_STATE_CLOSED;
+    tracker.powerConnected_ = true;
+    const std::string apIface = "wlan1";
+    auto state = AddActiveSubStateMachine(tracker, apIface, SharingIfaceType::SHARING_WIFI);
+    ASSERT_NE(state, nullptr);
+    tracker.mApIfaceName_ = apIface;
+    sptr<SharingEventRecordCallback> callback = new (std::nothrow) SharingEventRecordCallback();
+    ASSERT_NE(callback, nullptr);
+    tracker.sharingEventCallback_.push_back(callback);
+
+    EXPECT_TRUE(tracker.StopSubStateMachine(apIface, SharingIfaceType::SHARING_WIFI));
+    EXPECT_EQ(callback->ifaceChangedCount_, 1);
+    EXPECT_EQ(callback->lastIfaceState_, SharingIfaceState::SHARING_NIC_CAN_SERVER);
+
+    tracker.HandleHotSpotClosed();
+    EXPECT_EQ(callback->ifaceChangedCount_, 2);
+    EXPECT_EQ(callback->lastType_, SharingIfaceType::SHARING_WIFI);
+    EXPECT_EQ(callback->lastIface_, apIface);
+    EXPECT_EQ(callback->lastIfaceState_, SharingIfaceState::SHARING_NIC_CAN_SERVER);
+    EXPECT_TRUE(tracker.mApIfaceName_.empty());
+    EXPECT_TRUE(tracker.subStateMachineMap_.empty());
+    tracker.sharingEventCallback_.clear();
+}
+
+/**
+ * @tc.name: HandleHotSpotClosedEmptyIfaceReportsCanServer
+ * @tc.desc: AP_CLOSED with an empty AP iface must still report CAN_SERVER with a non-empty iface.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetworkShareTrackerTest, HandleHotSpotClosedEmptyIfaceReportsCanServer, TestSize.Level1)
+{
+    auto &tracker = NetworkShareTracker::GetInstance();
+    tracker.subStateMachineMap_.clear();
+    tracker.sharingEventCallback_.clear();
+    tracker.idleApStopTimerId_ = 0;
+    tracker.curWifiState_ = Wifi::ApState::AP_STATE_CLOSED;
+    tracker.powerConnected_ = true;
+    tracker.mApIfaceName_ = "";
+    sptr<SharingEventRecordCallback> callback = new (std::nothrow) SharingEventRecordCallback();
+    ASSERT_NE(callback, nullptr);
+    tracker.sharingEventCallback_.push_back(callback);
+
+    tracker.HandleHotSpotClosed();
+    EXPECT_EQ(callback->ifaceChangedCount_, 1);
+    EXPECT_EQ(callback->lastType_, SharingIfaceType::SHARING_WIFI);
+    EXPECT_EQ(callback->lastIface_, WIFI_AP_DEFAULT_IFACE_NAME);
+    EXPECT_EQ(callback->lastIfaceState_, SharingIfaceState::SHARING_NIC_CAN_SERVER);
+    EXPECT_TRUE(tracker.mApIfaceName_.empty());
+    tracker.sharingEventCallback_.clear();
+}
+
+/**
+ * @tc.name: HandleHotSpotClosedWithSubSmNoDuplicateNotify
+ * @tc.desc: AP_CLOSED with an existing subSM must stop it without sending a duplicate CAN_SERVER.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetworkShareTrackerTest, HandleHotSpotClosedWithSubSmNoDuplicateNotify, TestSize.Level1)
+{
+    auto &tracker = NetworkShareTracker::GetInstance();
+    tracker.subStateMachineMap_.clear();
+    tracker.sharingEventCallback_.clear();
+    tracker.idleApStopTimerId_ = 0;
+    tracker.curWifiState_ = Wifi::ApState::AP_STATE_CLOSED;
+    tracker.powerConnected_ = true;
+    const std::string apIface = "wlan1";
+    auto state = AddActiveSubStateMachine(tracker, apIface, SharingIfaceType::SHARING_WIFI);
+    ASSERT_NE(state, nullptr);
+    tracker.mApIfaceName_ = apIface;
+    sptr<SharingEventRecordCallback> callback = new (std::nothrow) SharingEventRecordCallback();
+    ASSERT_NE(callback, nullptr);
+    tracker.sharingEventCallback_.push_back(callback);
+
+    tracker.HandleHotSpotClosed();
+    EXPECT_EQ(callback->ifaceChangedCount_, 1);
+    EXPECT_EQ(callback->lastType_, SharingIfaceType::SHARING_WIFI);
+    EXPECT_EQ(callback->lastIface_, apIface);
+    EXPECT_EQ(callback->lastIfaceState_, SharingIfaceState::SHARING_NIC_CAN_SERVER);
+    EXPECT_TRUE(tracker.mApIfaceName_.empty());
+    EXPECT_TRUE(tracker.subStateMachineMap_.empty());
+    tracker.sharingEventCallback_.clear();
+}
+
+/**
+ * @tc.name: EnableWifiSubStateMachineNonEmptyIface
+ * @tc.desc: Non-empty AP iface must create/share the subSM and cover both Sharing success and failure paths.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetworkShareTrackerTest, EnableWifiSubStateMachineNonEmptyIface, TestSize.Level1)
+{
+    NetworkShareTracker networksharetracker;
+    networksharetracker.configuration_ = std::make_shared<NetworkShareConfiguration>();
+    networksharetracker.mApIfaceName_ = WIFI_AP_DEFAULT_IFACE_NAME;
+    sptr<SharingEventRecordCallback> callback = new (std::nothrow) SharingEventRecordCallback();
+    ASSERT_NE(callback, nullptr);
+    networksharetracker.sharingEventCallback_.push_back(callback);
+
+    auto subSM = std::make_shared<NetworkShareSubStateMachine>(
+        WIFI_AP_DEFAULT_IFACE_NAME, SharingIfaceType::SHARING_WIFI, networksharetracker.configuration_);
+    subSM->curState_ = SUBSTATE_UNAVAILABLE;
+    auto state = std::make_shared<NetworkShareTracker::NetSharingSubSmState>(subSM, false);
+    state->lastState_ = SUB_SM_STATE_AVAILABLE;
+    networksharetracker.subStateMachineMap_[WIFI_AP_DEFAULT_IFACE_NAME] = state;
+
+    networksharetracker.EnableWifiSubStateMachine();
+    EXPECT_EQ(networksharetracker.subStateMachineMap_.size(), 1);
+    EXPECT_EQ(state->lastState_, SUB_SM_STATE_AVAILABLE);
+    EXPECT_EQ(callback->ifaceChangedCount_, 0);
+
+    state->lastState_ = SUB_SM_STATE_SHARED;
+    networksharetracker.EnableWifiSubStateMachine();
+    EXPECT_EQ(networksharetracker.subStateMachineMap_.size(), 1);
+    EXPECT_EQ(callback->ifaceChangedCount_, 0);
 }
 } // namespace NetManagerStandard
 } // namespace OHOS
