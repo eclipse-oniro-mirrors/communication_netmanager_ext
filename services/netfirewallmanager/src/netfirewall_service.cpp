@@ -614,8 +614,8 @@ void NetFirewallService::ReceiveMessage::OnReceiveEvent(const EventFwk::CommonEv
         return;
     }
     if (action == EventFwk::CommonEventSupport::COMMON_EVENT_PACKAGE_REMOVED) {
-        if (eventData.GetWant().GetIntParam(AppExecFwk::Constants::UID, 0) < 0) {
-            NETMGR_EXT_LOG_E("error:deletedUid < 0!,return");
+        if (eventData.GetWant().GetIntParam(AppExecFwk::Constants::UID, 0) <= 0) {
+            NETMGR_EXT_LOG_E("error:deletedUid <= 0!,return");
             return;
         }
         uint32_t deletedUid = static_cast<uint32_t>(eventData.GetWant().GetIntParam(AppExecFwk::Constants::UID, 0));
