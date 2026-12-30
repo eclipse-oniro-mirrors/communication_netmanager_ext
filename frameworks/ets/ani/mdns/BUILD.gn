@@ -114,7 +114,7 @@ ohos_rust_shared_library("mdns_ani") {
 
 generate_static_abc("mdns") {
   base_url = "./ets"
-  files = [ "ets/@ohos.net.mdns.ets" ]
+  files = [ "ets/@ohos.net.mdns.ats" ]
   is_boot_abc = "True"
   device_dst_file = "/system/framework/mdns.abc"
 }

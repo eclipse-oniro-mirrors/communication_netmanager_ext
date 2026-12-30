@@ -16,7 +16,7 @@ import("//build/ohos.gni")
 
 generate_static_abc("vpn_extension_context_ets") {
   base_url = "./ets"
-  files = [ "ets/application/VpnExtensionContext.ets" ]
+  files = [ "ets/application/VpnExtensionContext.ats" ]
   is_boot_abc = "True"
   device_dst_file = "/system/framework/vpn_extension_context_ets.abc"
 }
@@ -30,7 +30,7 @@ ohos_prebuilt_etc("vpn_extension_context_etc") {
 
 generate_static_abc("vpn_extension_ability_ets") {
   base_url = "./ets"
-  files = [ "ets/@ohos.app.ability.VpnExtensionAbility.ets" ]
+  files = [ "ets/@ohos.app.ability.VpnExtensionAbility.ats" ]
   is_boot_abc = "True"
   device_dst_file = "/system/framework/vpn_extension_ability_ets.abc"
 }

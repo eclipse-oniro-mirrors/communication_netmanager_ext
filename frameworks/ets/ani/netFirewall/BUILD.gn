@@ -119,7 +119,7 @@ ohos_rust_shared_library("netFirewall_ani") {
 
 generate_static_abc("netFirewall") {
   base_url = "./ets"
-  files = [ "ets/@ohos.net.netFirewall.ets" ]
+  files = [ "ets/@ohos.net.netFirewall.ats" ]
   is_boot_abc = "True"
   device_dst_file = "/system/framework/netFirewall.abc"
 }
