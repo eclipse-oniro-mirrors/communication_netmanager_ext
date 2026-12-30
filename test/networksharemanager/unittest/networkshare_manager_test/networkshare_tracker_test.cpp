@@ -2219,6 +2219,7 @@ HWTEST_F(NetworkShareTrackerTest, StopSubStateMachineFoundReturnsTrue, TestSize.
     tracker.sharingEventCallback_.clear();
 }
 
+#ifdef WIFI_MODOULE
 /**
  * @tc.name: HandleHotSpotClosedAfterSubSmStoppedReportsCanServer
  * @tc.desc: When the subSM was stopped first, AP_CLOSED must compensate with CAN_SERVER.
@@ -2311,6 +2312,7 @@ HWTEST_F(NetworkShareTrackerTest, HandleHotSpotClosedWithSubSmNoDuplicateNotify,
     EXPECT_TRUE(tracker.subStateMachineMap_.empty());
     tracker.sharingEventCallback_.clear();
 }
+#endif
 
 /**
  * @tc.name: EnableWifiSubStateMachineNonEmptyIface
