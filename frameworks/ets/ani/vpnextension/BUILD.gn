@@ -146,7 +146,7 @@ ohos_rust_shared_library("vpn_extension_ani") {
 
 generate_static_abc("vpn_extension_ets") {
   base_url = "./ets"
-  files = [ "ets/@ohos.net.vpnExtension.ets" ]
+  files = [ "ets/@ohos.net.vpnExtension.ats" ]
   is_boot_abc = "True"
   device_dst_file = "/system/framework/vpn_extension_ets.abc"
 }

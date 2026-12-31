@@ -118,7 +118,7 @@ ohos_rust_shared_library("ethernet_ani") {
 
 generate_static_abc("ethernet") {
   base_url = "./ets"
-  files = [ "ets/@ohos.net.ethernet.ets" ]
+  files = [ "ets/@ohos.net.ethernet.ats" ]
   is_boot_abc = "True"
   device_dst_file = "/system/framework/ethernet.abc"
 }

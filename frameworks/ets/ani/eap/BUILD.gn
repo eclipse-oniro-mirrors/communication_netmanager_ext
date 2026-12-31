@@ -123,7 +123,7 @@ ohos_rust_shared_library("eap_ani") {
 
 generate_static_abc("eap") {
   base_url = "./ets"
-  files = [ "ets/@ohos.net.eap.ets" ]
+  files = [ "ets/@ohos.net.eap.ats" ]
   is_boot_abc = "True"
   device_dst_file = "/system/framework/eap.abc"
 }
