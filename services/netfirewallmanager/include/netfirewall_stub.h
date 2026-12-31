@@ -43,6 +43,8 @@ public:
 private:
     void InitGlobalFilterFuncMap();
 
+    void InitGlobalChainFuncMap();
+
     int32_t OnSetNetFirewallPolicy(MessageParcel &data, MessageParcel &reply);
 
     int32_t OnGetNetFirewallPolicy(MessageParcel &data, MessageParcel &reply);
@@ -56,6 +58,24 @@ private:
     int32_t OnGetNetFirewallRules(MessageParcel &data, MessageParcel &reply);
 
     int32_t OnGetNetFirewallRule(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnCreateNetFirewallChain(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnDeleteNetFirewallChain(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnUpdateNetFirewallChain(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnGetNetFirewallChains(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnGetNetFirewallChainRules(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnBeginNetFirewallChainTransaction(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnAddNetFirewallChainRule(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnCommitNetFirewallChainTransaction(MessageParcel &data, MessageParcel &reply);
+
+    int32_t OnAbortNetFirewallChainTransaction(MessageParcel &data, MessageParcel &reply);
 
     int32_t OnGetInterceptRecords(MessageParcel &data, MessageParcel &reply);
 

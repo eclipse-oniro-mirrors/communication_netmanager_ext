@@ -27,9 +27,16 @@ ohos_shared_library("netfirewall") {
   ]
 
   sources = [
+    "src/context/add_chain_rule_context.cpp",
     "src/context/add_netfirewall_rule_context.cpp",
+    "src/context/chain_transaction_context.cpp",
+    "src/context/create_chain_context.cpp",
+    "src/context/delete_chain_context.cpp",
     "src/context/delete_netfirewall_rule_context.cpp",
     "src/context/get_all_intercept_records_context.cpp",
+    "src/context/get_chains_context.cpp",
+    "src/context/get_chain_rules_context.cpp",
+    "src/context/update_chain_context.cpp",
     "src/context/get_all_netfirewall_rules_context.cpp",
     "src/context/get_netfirewall_policy_context.cpp",
     "src/context/get_netfirewall_rule_context.cpp",

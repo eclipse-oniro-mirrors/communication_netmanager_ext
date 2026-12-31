@@ -13,31 +13,31 @@
  * limitations under the License.
  */
 
+#include <charconv>
 #include <sys/socket.h>
 #include <sys/types.h>
-#include <charconv>
 
-#include "netfirewall_service.h"
-#include "ipc_skeleton.h"
 #include "bundle_constants.h"
+#include "bundle_mgr_interface.h"
+#include "ipc_skeleton.h"
 #include "iremote_object.h"
+#include "iservice_registry.h"
 #include "net_event_report.h"
 #include "net_manager_constants.h"
 #include "net_manager_ext_constants.h"
-#include "netfirewall_default_rule_parser.h"
 #include "netfirewall_db_helper.h"
+#include "netfirewall_default_rule_parser.h"
 #include "netfirewall_hisysevent.h"
+#include "netfirewall_intercept_recorder.h"
+#include "netfirewall_service.h"
 #include "netmanager_base_common_utils.h"
 #include "netmanager_base_permission.h"
 #include "netmanager_hitrace.h"
 #include "netmgr_ext_log_wrapper.h"
-#include "system_ability_definition.h"
 #include "netsys_controller.h"
-#include "netfirewall_intercept_recorder.h"
-#include "bundle_mgr_interface.h"
-#include "iservice_registry.h"
 #include "nettrafficfilter_nfqueue_core.h"
 #include "packet_capture_session_manager.h"
+#include "system_ability_definition.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -49,6 +49,16 @@ namespace {
 const std::string PUSH_RESULT_SUCCESS = "Success";
 const std::string PUSH_RESULT_FAILD = "Faild";
 const std::string PUSH_RESULT_UNKONW = "Unkonw";
+
+int32_t CheckChainManagementCaller()
+{
+    if (!NetManagerPermission::IsSystemCaller() &&
+        !NetManagerPermission::CheckPermission(Permission::MANAGE_EDM_POLICY)) {
+        NETMGR_EXT_LOG_E("Only system, SA or MDM callers can manage firewall chains");
+        return FIREWALL_ERR_PERMISSION_DENIED;
+    }
+    return FIREWALL_SUCCESS;
+}
 } // namespace
 
 const bool REGISTER_LOCAL_RESULT_NETFIREWALL =
@@ -271,6 +281,15 @@ int32_t NetFirewallService::GetNetFirewallPolicy(const int32_t userId, sptr<NetF
 
 int32_t NetFirewallService::AddNetFirewallRule(const sptr<NetFirewallRule> &rule, int32_t &ruleId)
 {
+    if (rule == nullptr) {
+        return FIREWALL_ERR_PARAMETER_ERROR;
+    }
+    int32_t callerAppId = IPCSkeleton::GetCallingUid();
+    rule->ownerAppId = callerAppId;
+    int32_t ret = NetFirewallRuleManager::GetInstance().CheckRuleChainPermission(rule, callerAppId);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
     return NetFirewallRuleManager::GetInstance().AddNetFirewallRule(rule, ruleId);
 }
 
@@ -281,12 +300,21 @@ int32_t NetFirewallService::AddDefaultNetFirewallRule(int32_t userId)
 
 int32_t NetFirewallService::UpdateNetFirewallRule(const sptr<NetFirewallRule> &rule)
 {
-    return NetFirewallRuleManager::GetInstance().UpdateNetFirewallRule(rule);
+    if (rule == nullptr) {
+        return FIREWALL_ERR_PARAMETER_ERROR;
+    }
+    int32_t callerAppId = IPCSkeleton::GetCallingUid();
+    bool isSystemOrMdm =
+        NetManagerPermission::IsSystemCaller() || NetManagerPermission::CheckPermission(Permission::MANAGE_EDM_POLICY);
+    return NetFirewallRuleManager::GetInstance().UpdateNetFirewallRule(rule, callerAppId, isSystemOrMdm);
 }
 
 int32_t NetFirewallService::DeleteNetFirewallRule(const int32_t userId, const int32_t ruleId)
 {
-    return NetFirewallRuleManager::GetInstance().DeleteNetFirewallRule(userId, ruleId);
+    int32_t callerAppId = IPCSkeleton::GetCallingUid();
+    bool isSystemOrMdm =
+        NetManagerPermission::IsSystemCaller() || NetManagerPermission::CheckPermission(Permission::MANAGE_EDM_POLICY);
+    return NetFirewallRuleManager::GetInstance().DeleteNetFirewallRule(userId, ruleId, callerAppId, isSystemOrMdm);
 }
 
 int32_t NetFirewallService::GetNetFirewallRules(const int32_t userId, const sptr<RequestParam> &requestParam,
@@ -295,9 +323,95 @@ int32_t NetFirewallService::GetNetFirewallRules(const int32_t userId, const sptr
     return NetFirewallRuleManager::GetInstance().GetNetFirewallRules(userId, requestParam, info);
 }
 
+int32_t NetFirewallService::GetNetFirewallChainRules(int32_t chainId, const sptr<RequestParam> &requestParam,
+                                                     sptr<FirewallRulePage> &info, int32_t ownerAppId)
+{
+    bool isSystemOrMdm =
+        NetManagerPermission::IsSystemCaller() || NetManagerPermission::CheckPermission(Permission::MANAGE_EDM_POLICY);
+    return NetFirewallRuleManager::GetInstance().GetNetFirewallChainRules(
+        chainId, requestParam, info, ownerAppId, static_cast<int32_t>(IPCSkeleton::GetCallingUid()), isSystemOrMdm);
+}
+
 int32_t NetFirewallService::GetNetFirewallRule(const int32_t userId, const int32_t ruleId, sptr<NetFirewallRule> &rule)
 {
     return NetFirewallRuleManager::GetInstance().GetNetFirewallRule(userId, ruleId, rule);
+}
+
+int32_t NetFirewallService::CreateNetFirewallChain(const sptr<NetFirewallChainConfig> &chain, int32_t &chainId)
+{
+    if (chain == nullptr) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    int32_t ret = CheckChainManagementCaller();
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    int32_t creatorAppId = IPCSkeleton::GetCallingUid();
+    if (chain->ownerAppId == FIREWALL_OWNER_APP_ID_NONE) {
+        chain->ownerAppId = creatorAppId;
+    }
+    return NetFirewallRuleManager::GetInstance().CreateNetFirewallChain(chain, creatorAppId, chainId);
+}
+
+int32_t NetFirewallService::DeleteNetFirewallChain(int32_t chainId)
+{
+    int32_t ret = CheckChainManagementCaller();
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    return NetFirewallRuleManager::GetInstance().DeleteNetFirewallChain(chainId);
+}
+
+int32_t NetFirewallService::UpdateNetFirewallChain(int32_t chainId, const sptr<NetFirewallChainUpdateConfig> &chain)
+{
+    int32_t ret = CheckChainManagementCaller();
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
+    }
+    return NetFirewallRuleManager::GetInstance().UpdateNetFirewallChain(chainId, chain);
+}
+
+int32_t NetFirewallService::GetNetFirewallChains(std::vector<sptr<NetFirewallChainInfo>> &chains)
+{
+    return NetFirewallRuleManager::GetInstance().GetNetFirewallChains(chains);
+}
+
+int32_t NetFirewallService::BeginNetFirewallChainTransaction(int32_t chainId)
+{
+    if (chainId < 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    return NetFirewallRuleManager::GetInstance().BeginChainTransaction(chainId, IPCSkeleton::GetCallingUid());
+}
+
+int32_t NetFirewallService::AddNetFirewallChainRule(int32_t chainId, const sptr<NetFirewallRule> &rule, int32_t &ruleId)
+{
+    if (rule == nullptr) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    if (chainId < 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    int32_t callerAppId = IPCSkeleton::GetCallingUid();
+    rule->chainId = chainId;
+    rule->ownerAppId = callerAppId;
+    return NetFirewallRuleManager::GetInstance().AddChainRule(chainId, rule, callerAppId, ruleId);
+}
+
+int32_t NetFirewallService::CommitNetFirewallChainTransaction(int32_t chainId)
+{
+    if (chainId < 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    return NetFirewallRuleManager::GetInstance().CommitChainTransaction(chainId, IPCSkeleton::GetCallingUid());
+}
+
+int32_t NetFirewallService::AbortNetFirewallChainTransaction(int32_t chainId)
+{
+    if (chainId < 0) {
+        return FIREWALL_ERR_INVALID_PARAMETER;
+    }
+    return NetFirewallRuleManager::GetInstance().AbortChainTransaction(chainId, IPCSkeleton::GetCallingUid());
 }
 
 int32_t NetFirewallService::GetInterceptRecords(const int32_t userId, const sptr<RequestParam> &requestParam,
@@ -310,7 +424,11 @@ int32_t NetFirewallService::GetInterceptRecords(const int32_t userId, const sptr
     }
     // Cache data writing to avoid not being able to access new data
     NetFirewallInterceptRecorder::GetInstance()->SyncRecordCache();
-    return NetFirewallInterceptRecorder::GetInstance()->GetInterceptRecords(userId, requestParam, info);
+    int32_t ownerAppId = FIREWALL_OWNER_QUERY_ALL;
+    if (!NetManagerPermission::IsSystemCaller()) {
+        ownerAppId = IPCSkeleton::GetCallingUid();
+    }
+    return NetFirewallInterceptRecorder::GetInstance()->GetInterceptRecords(userId, requestParam, info, ownerAppId);
 }
 
 int32_t NetFirewallService::RegisterInterceptRecordsCallback(const sptr<INetInterceptRecordCallback> &callback)

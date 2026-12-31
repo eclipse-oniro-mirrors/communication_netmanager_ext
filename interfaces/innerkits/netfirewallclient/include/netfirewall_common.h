@@ -60,6 +60,8 @@ constexpr int32_t RECORD_MAX_DATA_NUM = 1000;
 constexpr int32_t MAX_RULE_INTERFACE_COUNT = 10;
 // Maximum length of interface
 constexpr int32_t MAX_INTERFACE_NAME_LEN = 16;
+// Query without owner filter, the ownerAppId condition is not added into the query
+constexpr int32_t FIREWALL_OWNER_QUERY_ALL = -2;
 
 constexpr uint8_t IPV4_MASK_MAX = 32;
 constexpr uint8_t IPV6_MASK_MAX = 128;

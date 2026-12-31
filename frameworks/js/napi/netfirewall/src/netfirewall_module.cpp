@@ -18,9 +18,15 @@
 
 #include <string>
 
+#include "add_chain_rule_context.h"
 #include "add_netfirewall_rule_context.h"
+#include "chain_transaction_context.h"
+#include "create_chain_context.h"
+#include "delete_chain_context.h"
 #include "delete_netfirewall_rule_context.h"
 #include "errorcode_convertor.h"
+#include "get_chains_context.h"
+#include "get_chain_rules_context.h"
 #include "get_all_intercept_records_context.h"
 #include "get_all_netfirewall_rules_context.h"
 #include "get_netfirewall_rule_context.h"
@@ -32,6 +38,7 @@
 #include "netfirewall_client.h"
 #include "netmanager_ext_log.h"
 #include "set_netfirewall_policy_context.h"
+#include "update_chain_context.h"
 #include "update_netfirewall_rule_context.h"
 
 namespace OHOS {
@@ -47,6 +54,15 @@ static constexpr const char *FUNCTION_DELETE_NET_FIREWALL_RULE = "removeNetFirew
 static constexpr const char *FUNCTION_GET_NET_FIREWALL_RULES = "getNetFirewallRules";
 static constexpr const char *FUNCTION_GET_NET_FIREWALL_RULE = "getNetFirewallRule";
 static constexpr const char *FUNCTION_GET_INTERCEPT_RECORDS = "getInterceptRecords";
+static constexpr const char *FUNCTION_CREATE_CHAIN = "createNetFirewallChain";
+static constexpr const char *FUNCTION_DELETE_CHAIN = "deleteNetFirewallChain";
+static constexpr const char *FUNCTION_UPDATE_CHAIN = "updateNetFirewallChain";
+static constexpr const char *FUNCTION_GET_CHAINS = "getNetFirewallChains";
+static constexpr const char *FUNCTION_GET_CHAIN_RULES = "getNetFirewallChainRules";
+static constexpr const char *FUNCTION_BEGIN_CHAIN_TRANSACTION = "beginNetFirewallChainTransaction";
+static constexpr const char *FUNCTION_ADD_CHAIN_RULE = "addNetFirewallChainRule";
+static constexpr const char *FUNCTION_COMMIT_CHAIN_TRANSACTION = "commitNetFirewallChainTransaction";
+static constexpr const char *FUNCTION_ABORT_CHAIN_TRANSACTION = "abortNetFirewallChainTransaction";
 static constexpr const char *ENUM_NETFIREWALLRULEDIRECTION = "NetFirewallRuleDirection";
 static constexpr const char *NETFIREWALLRULEDIRECTION_RULE_IN = "RULE_IN";
 static constexpr const char *NETFIREWALLRULEDIRECTION_RULE_OUT = "RULE_OUT";
@@ -158,6 +174,60 @@ napi_value GetInterceptRecords(napi_env env, napi_callback_info info)
         nullptr, NetFirewallAsyncWork::ExecGetInterceptRecords,
         NetFirewallAsyncWork::GetInterceptRecordCallbacks);
 }
+
+napi_value CreateChain(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<CreateChainContext>(env, info, FUNCTION_CREATE_CHAIN, nullptr,
+        NetFirewallAsyncWork::ExecCreateChain, NetFirewallAsyncWork::CreateChainCallback);
+}
+
+napi_value DeleteChain(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<DeleteChainContext>(env, info, FUNCTION_DELETE_CHAIN, nullptr,
+        NetFirewallAsyncWork::ExecDeleteChain, NetFirewallAsyncWork::DeleteChainCallback);
+}
+
+napi_value UpdateChain(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<UpdateChainContext>(env, info, FUNCTION_UPDATE_CHAIN, nullptr,
+        NetFirewallAsyncWork::ExecUpdateChain, NetFirewallAsyncWork::UpdateChainCallback);
+}
+
+napi_value GetChains(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<GetChainsContext>(env, info, FUNCTION_GET_CHAINS, nullptr,
+        NetFirewallAsyncWork::ExecGetChains, NetFirewallAsyncWork::GetChainsCallback);
+}
+
+napi_value GetNetFirewallChainRules(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<GetNetFirewallChainRulesContext>(env, info, FUNCTION_GET_CHAIN_RULES, nullptr,
+        NetFirewallAsyncWork::ExecGetNetFirewallChainRules, NetFirewallAsyncWork::GetNetFirewallChainRulesCallback);
+}
+
+napi_value BeginChainTransaction(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<ChainTransactionContext>(env, info, FUNCTION_BEGIN_CHAIN_TRANSACTION, nullptr,
+        NetFirewallAsyncWork::ExecBeginChainTransaction, NetFirewallAsyncWork::BeginChainTransactionCallback);
+}
+
+napi_value AddChainRule(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<AddChainRuleContext>(env, info, FUNCTION_ADD_CHAIN_RULE, nullptr,
+        NetFirewallAsyncWork::ExecAddChainRule, NetFirewallAsyncWork::AddChainRuleCallback);
+}
+
+napi_value CommitChainTransaction(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<ChainTransactionContext>(env, info, FUNCTION_COMMIT_CHAIN_TRANSACTION, nullptr,
+        NetFirewallAsyncWork::ExecCommitChainTransaction, NetFirewallAsyncWork::CommitChainTransactionCallback);
+}
+
+napi_value AbortChainTransaction(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<ChainTransactionContext>(env, info, FUNCTION_ABORT_CHAIN_TRANSACTION, nullptr,
+        NetFirewallAsyncWork::ExecAbortChainTransaction, NetFirewallAsyncWork::AbortChainTransactionCallback);
+}
 } // namespace
 
 void DeclareNetFirewallInterface(napi_env env, napi_value exports)
@@ -173,8 +243,16 @@ void DeclareNetFirewallInterface(napi_env env, napi_value exports)
         DECLARE_NAPI_FUNCTION(FUNCTION_GET_NET_FIREWALL_RULES, GetNetFirewallRules),
         DECLARE_NAPI_FUNCTION(FUNCTION_GET_NET_FIREWALL_RULE, GetNetFirewallRule),
         DECLARE_NAPI_FUNCTION(FUNCTION_GET_INTERCEPT_RECORDS, GetInterceptRecords),
+        DECLARE_NAPI_FUNCTION(FUNCTION_CREATE_CHAIN, CreateChain),
+        DECLARE_NAPI_FUNCTION(FUNCTION_DELETE_CHAIN, DeleteChain),
+        DECLARE_NAPI_FUNCTION(FUNCTION_UPDATE_CHAIN, UpdateChain),
+        DECLARE_NAPI_FUNCTION(FUNCTION_GET_CHAINS, GetChains),
+        DECLARE_NAPI_FUNCTION(FUNCTION_GET_CHAIN_RULES, GetNetFirewallChainRules),
+        DECLARE_NAPI_FUNCTION(FUNCTION_BEGIN_CHAIN_TRANSACTION, BeginChainTransaction),
+        DECLARE_NAPI_FUNCTION(FUNCTION_ADD_CHAIN_RULE, AddChainRule),
+        DECLARE_NAPI_FUNCTION(FUNCTION_COMMIT_CHAIN_TRANSACTION, CommitChainTransaction),
+        DECLARE_NAPI_FUNCTION(FUNCTION_ABORT_CHAIN_TRANSACTION, AbortChainTransaction),
         });
-    return exports;
 }
 
 void InitNetFirewallRuleDirection(napi_env env, napi_value exports)

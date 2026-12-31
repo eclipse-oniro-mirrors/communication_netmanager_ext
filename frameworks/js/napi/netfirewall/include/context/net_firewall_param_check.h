@@ -36,6 +36,10 @@ private:
     // Verify firewall rules
     static int32_t CheckFirewallRule(napi_env env, napi_value object);
 
+    // Verify numeric fields and boolean fields of a firewall rule
+    static int32_t CheckRuleNumberParams(napi_env env, napi_value object, NetFirewallRuleType ruleType);
+    static int32_t CheckRuleBooleanParams(napi_env env, napi_value object);
+
     // Verify DNS parameters in firewall rules
     static int32_t CheckFirewallDns(napi_env env, napi_value object);
 

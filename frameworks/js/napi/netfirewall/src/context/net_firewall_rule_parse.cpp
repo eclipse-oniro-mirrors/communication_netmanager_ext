@@ -154,6 +154,16 @@ void NetFirewallRuleParse::ParseRuleParams(napi_env env, napi_value object, cons
         rule->dns.standbyDns = NapiUtils::GetStringPropertyUtf8(env, dns, NET_FIREWALL_DNS_STANDY);
     }
     rule->userId = NapiUtils::GetInt32Property(env, object, NET_FIREWALL_USER_ID);
+    if (NapiUtils::HasNamedProperty(env, object, NET_FIREWALL_CHAIN_ID)) {
+        rule->chainId = NapiUtils::GetInt32Property(env, object, NET_FIREWALL_CHAIN_ID);
+    }
+    if (NapiUtils::HasNamedProperty(env, object, NET_FIREWALL_RULE_PRIORITY)) {
+        rule->priority = NapiUtils::GetInt32Property(env, object, NET_FIREWALL_RULE_PRIORITY);
+    }
+    if (NapiUtils::HasNamedProperty(env, object, NET_FIREWALL_RULE_IS_LOG_ENABLED)) {
+        rule->isLogEnabled = NapiUtils::GetBooleanProperty(env, object, NET_FIREWALL_RULE_IS_LOG_ENABLED);
+    }
+    // ownerAppId is read-only for clients; the service overwrites it with the caller uid.
 }
 
 void NetFirewallRuleParse::SetIpList(napi_env env, napi_value object, const std::string &propertyName,
@@ -246,6 +256,10 @@ void NetFirewallRuleParse::SetRuleParams(napi_env env, napi_value object, const 
         NapiUtils::SetNamedProperty(env, object, NET_FIREWALL_DNS, dns);
     }
     NapiUtils::SetInt32Property(env, object, NET_FIREWALL_USER_ID, rule.userId);
+    NapiUtils::SetInt32Property(env, object, NET_FIREWALL_CHAIN_ID, rule.chainId);
+    NapiUtils::SetInt32Property(env, object, NET_FIREWALL_RULE_PRIORITY, rule.priority);
+    NapiUtils::SetBooleanProperty(env, object, NET_FIREWALL_RULE_IS_LOG_ENABLED, rule.isLogEnabled);
+    NapiUtils::SetInt32Property(env, object, NET_FIREWALL_RULE_OWNER_APP_ID, rule.ownerAppId);
 }
 
 int32_t NetFirewallRuleParse::ParsePageParam(napi_env env, napi_value object, const sptr<RequestParam> &param,

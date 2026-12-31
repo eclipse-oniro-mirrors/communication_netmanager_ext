@@ -36,8 +36,10 @@ constexpr const char *FIREWALL_DB_NAME = "netfirewall.db";
 constexpr const char *FIREWALL_BACKUP_DB_NAME = "netfirewall_back.db";
 constexpr const char *FIREWALL_TABLE_NAME = "firewallRule";
 constexpr const char *INTERCEPT_RECORD_TABLE = "interceptRecord";
+constexpr const char *FIREWALL_CHAIN_TABLE = "firewallChain";
+constexpr const char *FIREWALL_META_TABLE = "firewallMeta";
 constexpr int32_t DATABASE_OPEN_VERSION = 1;
-constexpr int32_t DATABASE_NEW_VERSION = 2;
+constexpr int32_t DATABASE_NEW_VERSION = 3;
 
 constexpr const char *CREATE_FIREWALL_TABLE = "CREATE TABLE IF NOT EXISTS [firewallRule]("
     "[ruleId] INTEGER PRIMARY KEY, "
@@ -59,7 +61,11 @@ constexpr const char *CREATE_FIREWALL_TABLE = "CREATE TABLE IF NOT EXISTS [firew
     "[domainNum] INTEGER, "
     "[fuzzyDomainNum] INTEGER, "
     "[domains] BLOB, "
-    "[interface] TEXT );";
+    "[interface] TEXT,"
+    "[chainId] INTEGER NOT NULL DEFAULT 0, "
+    "[priority] INTEGER NOT NULL DEFAULT 0, "
+    "[isLogEnabled] INTEGER NOT NULL DEFAULT 0, "
+    "[ownerAppId] INTEGER NOT NULL DEFAULT -1);";
 
 constexpr const char *CREATE_RECORD_TABLE = "CREATE TABLE IF NOT EXISTS [interceptRecord]("
     "[id] INTEGER PRIMARY KEY, "
@@ -71,7 +77,29 @@ constexpr const char *CREATE_RECORD_TABLE = "CREATE TABLE IF NOT EXISTS [interce
     "[remotePort] INTEGER, "
     "[protocol] INTEGER, "
     "[appUid] INTEGER NOT NULL, "
-    "[domain] TEXT);";
+    "[domain] TEXT, "
+    "[ruleId] INTEGER NOT NULL DEFAULT 0, "
+    "[chainId] INTEGER NOT NULL DEFAULT 0, "
+    "[action] INTEGER NOT NULL DEFAULT -1, "
+    "[ownerAppId] INTEGER NOT NULL DEFAULT -1);";
+
+constexpr const char *CREATE_CHAIN_TABLE = "CREATE TABLE IF NOT EXISTS [firewallChain]("
+    "[chainId] INTEGER PRIMARY KEY, "
+    "[name] TEXT, "
+    "[priority] INTEGER NOT NULL DEFAULT 0, "
+    "[defaultActionIn] INTEGER NOT NULL DEFAULT 1, "
+    "[defaultActionOut] INTEGER NOT NULL DEFAULT 1, "
+    "[ownerAppId] INTEGER NOT NULL DEFAULT -1, "
+    "[creatorAppId] INTEGER NOT NULL DEFAULT -1, "
+    "[authorizedAppIds] TEXT, "
+    "[createTime] INTEGER NOT NULL DEFAULT 0);";
+
+constexpr const char *CREATE_FIREWALL_META_TABLE = "CREATE TABLE IF NOT EXISTS [firewallMeta]("
+    "[key] TEXT PRIMARY KEY, "
+    "[value] INTEGER);";
+
+constexpr const char *CREATE_INTERCEPT_RULEID_INDEX =
+    "CREATE INDEX IF NOT EXISTS idx_intercept_ruleId ON interceptRecord(ruleId);";
 
 class NetFirewallDataBase : public NoCopyable {
 public:
@@ -149,6 +177,7 @@ private:
     static std::shared_ptr<NetFirewallDataBase> instance_;
     std::shared_ptr<OHOS::NativeRdb::RdbStore> store_;
     std::atomic<bool> backing_ = false;
+    std::atomic<bool> transactionDirty_ = false;
 };
 
 class NetFirewallDataBaseCallBack : public OHOS::NativeRdb::RdbOpenCallback {

@@ -433,6 +433,46 @@ int32_t NetFirewallParamCheck::CheckAddFirewallRule(napi_env env, napi_value obj
     return CheckFirewallRule(env, object);
 }
 
+int32_t NetFirewallParamCheck::CheckRuleNumberParams(napi_env env, napi_value object, NetFirewallRuleType ruleType)
+{
+    std::vector<std::string> numberParam;
+    numberParam.emplace_back(NET_FIREWALL_RULE_ID);
+    numberParam.emplace_back(NET_FIREWALL_RULE_DIR);
+    numberParam.emplace_back(NET_FIREWALL_RULE_ACTION);
+    numberParam.emplace_back(NET_FIREWALL_APP_ID);
+    numberParam.emplace_back(NET_FIREWALL_USER_ID);
+    numberParam.emplace_back(NET_FIREWALL_CHAIN_ID);
+    numberParam.emplace_back(NET_FIREWALL_RULE_PRIORITY);
+    if (ruleType == NetFirewallRuleType::RULE_IP) {
+        numberParam.emplace_back(NET_FIREWALL_PROTOCOL);
+    }
+    for (std::string &propertyName : numberParam) {
+        int32_t ret = CheckRuleNumberParam(env, object, propertyName);
+        if (ret != FIREWALL_SUCCESS) {
+            NETMANAGER_EXT_LOGE("CheckRuleNumberParam %{public}s is error=%{public}d", propertyName.c_str(), ret);
+            return ret;
+        }
+    }
+    return FIREWALL_SUCCESS;
+}
+
+int32_t NetFirewallParamCheck::CheckRuleBooleanParams(napi_env env, napi_value object)
+{
+    if (NapiUtils::HasNamedProperty(env, object, NET_FIREWALL_IS_ENABLED) &&
+        NapiUtils::GetValueType(env, NapiUtils::GetNamedProperty(env, object, NET_FIREWALL_IS_ENABLED)) !=
+        napi_boolean) {
+        NETMANAGER_EXT_LOGE("params enable type invalid");
+        return FIREWALL_ERR_PARAMETER_ERROR;
+    }
+    if (NapiUtils::HasNamedProperty(env, object, NET_FIREWALL_RULE_IS_LOG_ENABLED) &&
+        NapiUtils::GetValueType(env, NapiUtils::GetNamedProperty(env, object,
+            NET_FIREWALL_RULE_IS_LOG_ENABLED)) != napi_boolean) {
+        NETMANAGER_EXT_LOGE("params isLogEnabled type invalid");
+        return FIREWALL_ERR_PARAMETER_ERROR;
+    }
+    return FIREWALL_SUCCESS;
+}
+
 int32_t NetFirewallParamCheck::CheckFirewallRule(napi_env env, napi_value object)
 {
     if (!NapiUtils::HasNamedProperty(env, object, NET_FIREWALL_RULE_NAME) ||
@@ -451,33 +491,17 @@ int32_t NetFirewallParamCheck::CheckFirewallRule(napi_env env, napi_value object
         NETMANAGER_EXT_LOGE("params ruleType invalid");
         return FIREWALL_ERR_INVALID_PARAMETER;
     }
-    std::vector<std::string> numberParam;
-    numberParam.emplace_back(NET_FIREWALL_RULE_ID);
-    numberParam.emplace_back(NET_FIREWALL_RULE_DIR);
-    numberParam.emplace_back(NET_FIREWALL_RULE_ACTION);
-    numberParam.emplace_back(NET_FIREWALL_APP_ID);
-    numberParam.emplace_back(NET_FIREWALL_USER_ID);
-    if (ruleType == NetFirewallRuleType::RULE_IP) {
-        numberParam.emplace_back(NET_FIREWALL_PROTOCOL);
-    }
-    int32_t ret = FIREWALL_SUCCESS;
-    for (std::string &propertyName : numberParam) {
-        ret = CheckRuleNumberParam(env, object, propertyName);
-        if (ret != FIREWALL_SUCCESS) {
-            NETMANAGER_EXT_LOGE("CheckRuleNumberParam %{public}s is error=%{public}d", propertyName.c_str(), ret);
-            return ret;
-        }
+    int32_t ret = CheckRuleNumberParams(env, object, ruleType);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
     }
     ret = CheckRuleStringParam(env, object);
     if (ret != FIREWALL_SUCCESS) {
         return ret;
     }
-    if (NapiUtils::HasNamedProperty(env, object, NET_FIREWALL_IS_ENABLED)) {
-        if (NapiUtils::GetValueType(env, NapiUtils::GetNamedProperty(env, object, NET_FIREWALL_IS_ENABLED)) !=
-            napi_boolean) {
-            NETMANAGER_EXT_LOGE("params enable type invalid");
-            return FIREWALL_ERR_PARAMETER_ERROR;
-        }
+    ret = CheckRuleBooleanParams(env, object);
+    if (ret != FIREWALL_SUCCESS) {
+        return ret;
     }
     return CheckRuleObjectParams(env, object, ruleType);
 }
@@ -609,6 +633,12 @@ int32_t NetFirewallParamCheck::CheckRuleNumberParam(napi_env env, napi_value obj
     }
     if (propertyName == NET_FIREWALL_USER_ID) {
         return value < 0 ? FIREWALL_ERR_INVALID_PARAMETER : FIREWALL_SUCCESS;
+    }
+    if (propertyName == NET_FIREWALL_CHAIN_ID) {
+        if (value < 0) {
+            NETMANAGER_EXT_LOGE("invalid chainId");
+            return FIREWALL_ERR_INVALID_PARAMETER;
+        }
     }
     return FIREWALL_SUCCESS;
 }

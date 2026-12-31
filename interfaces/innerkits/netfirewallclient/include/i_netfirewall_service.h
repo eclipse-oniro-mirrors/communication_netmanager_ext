@@ -40,6 +40,26 @@ public:
 
     virtual int32_t GetNetFirewallRule(const int32_t userId, const int32_t ruleId, sptr<NetFirewallRule> &rule) = 0;
 
+    virtual int32_t CreateNetFirewallChain(const sptr<NetFirewallChainConfig> &chain, int32_t &chainId) = 0;
+
+    virtual int32_t DeleteNetFirewallChain(int32_t chainId) = 0;
+
+    virtual int32_t UpdateNetFirewallChain(int32_t chainId, const sptr<NetFirewallChainUpdateConfig> &chain) = 0;
+
+    virtual int32_t GetNetFirewallChains(std::vector<sptr<NetFirewallChainInfo>> &chains) = 0;
+
+    virtual int32_t GetNetFirewallChainRules(int32_t chainId, const sptr<RequestParam> &requestParam,
+        sptr<FirewallRulePage> &info, int32_t ownerAppId) = 0;
+
+    virtual int32_t BeginNetFirewallChainTransaction(int32_t chainId) = 0;
+
+    virtual int32_t AddNetFirewallChainRule(int32_t chainId, const sptr<NetFirewallRule> &rule,
+        int32_t &ruleId) = 0;
+
+    virtual int32_t CommitNetFirewallChainTransaction(int32_t chainId) = 0;
+
+    virtual int32_t AbortNetFirewallChainTransaction(int32_t chainId) = 0;
+
     virtual int32_t RegisterInterceptRecordsCallback(const sptr<INetInterceptRecordCallback> &callback) = 0;
 
     virtual int32_t UnregisterInterceptRecordsCallback(const sptr<INetInterceptRecordCallback> &callback) = 0;
@@ -125,6 +145,15 @@ public:
         STOP_CAPTURE,
         GET_CAPTURE_STATS,
         UPDATE_CAPTURE_CONFIG,
+        CREATE_NET_FIREWALL_CHAIN,
+        DELETE_NET_FIREWALL_CHAIN,
+        UPDATE_NET_FIREWALL_CHAIN,
+        GET_NET_FIREWALL_CHAINS,
+        BEGIN_NET_FIREWALL_CHAIN_TRANSACTION,
+        ADD_NET_FIREWALL_CHAIN_RULE,
+        COMMIT_NET_FIREWALL_CHAIN_TRANSACTION,
+        ABORT_NET_FIREWALL_CHAIN_TRANSACTION,
+        GET_NET_FIREWALL_CHAIN_RULES,
     };
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.NetManagerStandard.INetFirewallService");
 };

@@ -16,13 +16,24 @@
 #ifndef NET_FIREWALL_RULE_NATIVE_HELPER_H
 #define NET_FIREWALL_RULE_NATIVE_HELPER_H
 
-#include <string>
+#include <cstdint>
 #include <mutex>
+#include <shared_mutex>
+#include <string>
+#include <vector>
 
 #include "netfirewall_common.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
+constexpr uint32_t MATCHED_BIT_NONE = 0xFFFFFFFFu;
+
+struct NetFirewallRuleBitRef {
+    int32_t ruleId = 0;
+    int32_t chainId = 0;
+    int32_t ownerAppId = FIREWALL_OWNER_APP_ID_NONE;
+};
+
 class NetFirewallRuleNativeHelper {
 public:
     static NetFirewallRuleNativeHelper &GetInstance();
@@ -72,6 +83,32 @@ public:
     int32_t SetFirewallDomainRules(const std::vector<sptr<NetFirewallDomainRule>> &ruleList);
 
     /**
+     * Set firewall chain configs to native
+     *
+     * @param chainList firewall chain configs
+     * @return 0 if success or -1 if an error occurred
+     */
+    int32_t SetFirewallChainConfigs(const std::vector<NetFirewallChainConfig> &chainList);
+
+    /**
+     * Resolve a matched bit to the rule that owns it.
+     *
+     * @param bit Global bit position; MATCHED_BIT_NONE always returns false
+     * @param ref Rule ownership information
+     * @return true if the bit is valid and belongs to a rule; false for stale/unknown bits
+     */
+    bool GetRuleByBit(uint32_t bit, NetFirewallRuleBitRef &ref);
+
+    /**
+     * Check the rule-level log switch for a matched bit.
+     * MATCHED_BIT_NONE is treated as enabled (default-policy event, no rule gate).
+     *
+     * @param bit Global bit position
+     * @return true if the rule log switch is enabled
+     */
+    bool IsRuleLogEnabledByBit(uint32_t bit);
+
+    /**
      * Set the Firewall current user id
      *
      * @param  userId firewall user id
@@ -82,7 +119,14 @@ public:
 private:
     int32_t SetFirewallRulesInner(NetFirewallRuleType type, const std::vector<sptr<NetFirewallBaseRule>> &ruleList,
                                   uint32_t pageSize);
+    int32_t BuildBitToRuleTable(const std::vector<sptr<NetFirewallIpRule>> &ruleList);
+    void ClearBitToRuleTable();
+
     std::mutex callNetSysController_;
+    std::shared_mutex bitTableMutex_;
+    std::vector<NetFirewallRuleBitRef> bitToRule_;
+    std::vector<bool> logEnabledBits_;
+    std::vector<NetFirewallChainConfig> chainConfigs_;
 };
 } // namespace NetManagerStandard
 } // namespace OHOS
